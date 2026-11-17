@@ -337,6 +337,42 @@ final class CofluxTerminalView: TerminalView {
     private let verticalOnly = VerticalPanDelegate()
     /// Asked to take first responder before it was in a window: it takes it on arriving.
     private var focusOnWindow = false
+    /// The terminal view that took first responder last: the one that puts the keyboard away.
+    private(set) static weak var focused: CofluxTerminalView?
+
+    /// A tap while the tall layout's keyboard is away brings it up, and does nothing else: it
+    /// is not a click for a program that takes the mouse (Claude Code's full screen), which
+    /// SwiftTerm otherwise sends a first tap to, leaving the keyboard to a double tap. Every
+    /// tap of SwiftTerm's waits for this one to fail, which it does at once wherever it does not
+    /// apply: the keyboard is up, or the view has no keyboard of its own (the other layouts).
+    private lazy var keyboardTap = UITapGestureRecognizer(target: self, action: #selector(keyboardTapped))
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        addGestureRecognizer(keyboardTap)
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        addGestureRecognizer(keyboardTap)
+    }
+
+    @objc private func keyboardTapped() {
+        _ = becomeFirstResponder()
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === keyboardTap {
+            return !isFirstResponder && inputView is UIInputView
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let became = super.becomeFirstResponder()
+        if became { Self.focused = self }
+        return became
+    }
 
     /// Takes first responder now, or as soon as the view is in a window.
     func takeFocus() {
@@ -357,6 +393,9 @@ final class CofluxTerminalView: TerminalView {
     }
 
     override func addGestureRecognizer(_ gestureRecognizer: UIGestureRecognizer) {
+        if let tap = gestureRecognizer as? UITapGestureRecognizer, tap !== keyboardTap {
+            tap.require(toFail: keyboardTap)
+        }
         if type(of: gestureRecognizer) == UIPanGestureRecognizer.self,
            let pan = gestureRecognizer as? UIPanGestureRecognizer,
            pan.maximumNumberOfTouches == 1,

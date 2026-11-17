@@ -111,6 +111,14 @@ struct WorkspaceDetailView: View {
     /// How far the keyboard reaches up into the page (tall layout): the terminal ends above it.
     /// Held while the compose layer or a sheet is up, so their keyboards never resize it.
     @State private var keyboardInset: CGFloat = 0
+    /// How far the terminal is pushed up on top of `keyboardInset` while it rides with the
+    /// keyboard: the terminal's bottom edge follows the keyboard's top edge by moving, and its
+    /// size changes once, at rest (see `keyboardChanged`).
+    @State private var keyboardLift: CGFloat = 0
+    /// Where the keyboard is going: how far it will reach into the page once it settles.
+    @State private var keyboardTarget: CGFloat = 0
+    /// Bumped by every keyboard move, so a move that was overtaken does not settle.
+    @State private var keyboardMove = 0
     /// The tall layout's keyboard was up when the compose layer or a sheet came up: it comes
     /// back when they go.
     @State private var keyboardWasUp = false
@@ -263,7 +271,7 @@ struct WorkspaceDetailView: View {
                         }
                     )
                     // Above the tall layout's keyboard (`dictationArea`).
-                    .padding(.bottom, keyboardInset)
+                    .padding(.bottom, keyboardTarget)
                 }
             }
             // 按钮几何真相源：蒙层就铺在这个框里，按钮由 DictationZone.Geometry 从框的尺寸推出，
@@ -316,13 +324,13 @@ struct WorkspaceDetailView: View {
             .onChange(of: activeTaskID) { _, id in
                 claimTerminals(activating: id)
                 // The keyboard stays up on the terminal swapped to.
-                if keyboardInset > 0 { showKeyboard() }
+                if keyboardTarget > 0 { showKeyboard() }
             }
             // The tall layout's keyboard: its keys follow the active terminal; it comes up on
             // entering the tall layout, and the terminal stops making room for it on leaving.
             .onChange(of: activeTask, initial: true) { _, _ in refreshKeyboardPanel() }
             .onChange(of: layout) { _, layout in
-                keyboardInset = 0
+                resetKeyboardInset()
                 refreshKeyboardPanel()
                 if layout == .tall { showKeyboard() }
             }
@@ -337,7 +345,7 @@ struct WorkspaceDetailView: View {
             .onChange(of: keyboardObscured) { _, obscured in
                 guard layout == .tall, !composing else { return }
                 if obscured {
-                    keyboardWasUp = keyboardInset > 0
+                    keyboardWasUp = keyboardTarget > 0
                     TerminalKeyboardPanel.dismiss()
                 } else if keyboardWasUp {
                     keyboardWasUp = false
@@ -651,8 +659,8 @@ struct WorkspaceDetailView: View {
                 }
             }
             .padding(.bottom, layout == .tall ? keyboardInset : restingDockHeight)
-        // The tall layout has no letter layer to swap in.
-        .offset(y: layout == .tall ? 0 : -keypadReveal)
+        // Pushed up by the dock's letter layer, or by the tall layout's keyboard while it moves.
+        .offset(y: layout == .tall ? -keyboardLift : -keypadReveal)
     }
 
     private var pendingSecretName: String? {
@@ -758,10 +766,10 @@ struct WorkspaceDetailView: View {
 
     /// Where the dictation overlay lies, in global coordinates: the page above the tall layout's
     /// keyboard, which the system draws over the page — the overlay's 发送 / 取消 must not lie
-    /// under it. `keyboardInset` is zero in every other layout.
+    /// under it. `keyboardTarget` is zero in every other layout.
     private var dictationArea: CGRect {
         var area = dictationBounds
-        area.size.height = max(0, area.height - keyboardInset)
+        area.size.height = max(0, area.height - keyboardTarget)
         return area
     }
 
@@ -777,10 +785,51 @@ struct WorkspaceDetailView: View {
     /// layer or a sheet is up — their keyboards are not this one, and the terminal behind them
     /// keeps its size. The page's frame is in window coordinates, the keyboard's in the screen's:
     /// the same for the full-screen window the tall layout needs.
+    ///
+    /// The terminal rides with the keyboard on the keyboard's own curve and is resized once, at
+    /// rest, so its bottom rows stay on the keyboard's edge the whole way: coming up it is pushed
+    /// up first and shortened when the keyboard has arrived; going down it is lengthened first,
+    /// pushed up by as much so nothing moves, then comes down with the keyboard. (Resizing it at
+    /// once left it standing while the keyboard slid in, and jumping before the keyboard slid
+    /// out — seen on the Duo, 2026-11-18.)
     private func keyboardChanged(_ note: Notification, hiding: Bool = false) {
         guard layout == .tall, !composing, !keyboardObscured else { return }
         let end = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect) ?? .zero
-        keyboardInset = hiding ? 0 : max(0, dictationBounds.maxY - end.minY)
+        let target = hiding ? 0 : max(0, dictationBounds.maxY - end.minY)
+        guard target != keyboardTarget else { return }
+        keyboardTarget = target
+        keyboardMove += 1
+        let move = keyboardMove
+        var still = Transaction()
+        still.disablesAnimations = true
+        if target >= keyboardInset {
+            withAnimation(Self.keyboardCurve) {
+                keyboardLift = target - keyboardInset
+            } completion: {
+                guard move == keyboardMove else { return }
+                withTransaction(still) {
+                    keyboardInset = target
+                    keyboardLift = 0
+                }
+            }
+        } else {
+            withTransaction(still) {
+                keyboardLift += keyboardInset - target
+                keyboardInset = target
+            }
+            withAnimation(Self.keyboardCurve) { keyboardLift = 0 }
+        }
+    }
+
+    /// The system keyboard's slide, closely enough to move with it.
+    private static let keyboardCurve = Animation.interpolatingSpring(mass: 3, stiffness: 1000, damping: 500)
+
+    /// Puts the terminal back to the bottom at once: on leaving the tall layout.
+    private func resetKeyboardInset() {
+        keyboardMove += 1
+        keyboardTarget = 0
+        keyboardInset = 0
+        keyboardLift = 0
     }
 
     /// The active terminal takes first responder, so the system brings the keyboard up.
@@ -799,13 +848,13 @@ struct WorkspaceDetailView: View {
     /// 键盘 in the top bar: brings the keyboard up, or puts it away.
     private var keyboardButton: some View {
         Button {
-            if keyboardInset > 0 {
+            if keyboardTarget > 0 {
                 TerminalKeyboardPanel.dismiss()
             } else {
                 showKeyboard()
             }
         } label: {
-            if keyboardInset > 0 {
+            if keyboardTarget > 0 {
                 Label("收起键盘", systemImage: "keyboard.chevron.compact.down")
             } else {
                 Label("键盘", systemImage: "keyboard")
@@ -1122,7 +1171,7 @@ struct WorkspaceDetailView: View {
         if on, liveTerminalSize.width > 0 { frozenTerminalSize = liveTerminalSize }
         if on, pageSize.width > 0 { frozenPageSize = pageSize }
         // The tall layout's keyboard gives way to the system keyboard, and comes back after.
-        if on { keyboardWasUp = keyboardInset > 0 }
+        if on { keyboardWasUp = keyboardTarget > 0 }
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) { composing = on }

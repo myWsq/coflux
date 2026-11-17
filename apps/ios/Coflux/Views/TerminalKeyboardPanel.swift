@@ -44,9 +44,10 @@ final class TerminalKeyboardPanel {
         hosting?.rootView = AnyView(keyboard)
     }
 
-    /// Puts the keyboard away: whatever holds first responder (the active terminal view, or one
-    /// the pager swiped away from) resigns it.
+    /// Puts the keyboard away: the terminal view holding first responder (the active one, or one
+    /// the pager swiped away from) resigns it. Addressed directly: a nil-targeted action sent
+    /// from the keyboard did not reach it.
     static func dismiss() {
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        _ = CofluxTerminalView.focused?.resignFirstResponder()
     }
 }
