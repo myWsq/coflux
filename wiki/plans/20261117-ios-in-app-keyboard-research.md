@@ -5,7 +5,7 @@
 
 ## Status
 
-- Status: TODO — research done, spike not started
+- Status: DONE — spiked on 2026-11-17/18, not on the dock's letter layer (since withdrawn) but on the inner display open tall's full keyboard: see `20261116-ios-dock-letter-layer.md`, Revision 8. The TODO list below is kept as it was written.
 - Depends on: `20261116-ios-dock-letter-layer` (the letter layer and its key logic are reused as they are)
 - Recorded: 2026-11-17, at `6271d2ea`
 

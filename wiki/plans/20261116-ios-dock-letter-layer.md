@@ -305,3 +305,29 @@ q  w  e  r  t  y  u  i  o  p
 ### Discussion log
 
 20. "Full width in the resting state too, and fold the two rail buttons into our keyboard" → where: left of ⏎ (recommended) / far right / **far left**.
+
+## Revision 7 — rail taps (2026-11-17)
+
+- On the Duo a tap on the ⏎ drawn under the rail pressed → (an NSLog probe showed it): pushing the keys past the dock with negative padding drew them in one place and hit-tested them in another. **D11** The dock's own frame ignores the container safe area on the rail's sides instead, so layout, drawing and hit-testing agree (`32c0fd98`). Superseded by Revision 9.
+
+## Revision 8 — the tall layout's keyboard as the terminal's input view (2026-11-17/18)
+
+The spike of `20261117-ios-in-app-keyboard-research.md`, done here and on the inner display open tall instead of on the dock's letter layer, at the owner's request ("在内屏的竖屏状态下，直接用系统的那个键盘面板来重构我们的这个键盘，然后支持把键盘收起来").
+
+- **D12** The full keyboard is no longer an overlay fixed under the terminal: the page hands one `TerminalKeyboardPanel` (a `UIInputView` hosting `FullTerminalKeyboard`) to every terminal view as its `inputView`, so the system slides it in and out in the keyboard's place. Its keys always go to the active terminal.
+- **D13** Put away by a 收起 key at the Claude row's right end and a 键盘 / 收起键盘 toolbar item; brought back by that item or by a single tap on the terminal — also under a program that takes the mouse (Claude Code's full screen), where SwiftTerm would otherwise forward the first tap as a click and want a double tap (owner: "应该就是点击内容区域直接就能唤醒键盘"). 收起 resigns the focused terminal view directly: a nil-targeted `resignFirstResponder` action sent from the keyboard never reached it.
+- **D14** The terminal ends above the keyboard, read from the keyboard notifications, and rides with it on the keyboard's spring: coming up it is pushed up first and shortened once the keyboard has arrived; going down it is lengthened first, pushed up by as much, then comes down with the keyboard — so it is resized once, at rest. (Resizing at once left it standing while the keyboard slid in and jumping before it slid out, seen on the Duo.) The inset is held while the compose layer, a sheet or the floating sidebar is up; those take the keyboard away and give it back.
+- The dictation overlay and the secret-request bar sit above the keyboard. The laptop-pose arrangement is gone: the owner does not use the Duo half folded.
+
+## Revision 9 — the dock goes back to main's quick rows (2026-11-18)
+
+- Product (owner): "外屏以及内屏横屏的键盘改回之前的样子吧，其实我们不需要上滑展开" — and, asked where 粘贴 / 附件 go, "完全回到 main 的样子".
+- **D15** Every rail and horizontal-bar layout's dock is main's two quick rows on seven columns again, with no swipe and nothing to pull out: the letter layer, its layout in `FullKeyBlockView`, its theme metrics, the rail reach (D10, D11) and the short window's extra-keys sheet are gone. 粘贴 and 附件 are back at the rail's lower end (`be6ebad1`).
+- What this plan leaves on the branch is Revision 8 only; the letter layer itself is withdrawn.
+
+### Discussion log
+
+21. "Keys under the rail look too full and taps there do nothing" → probe on the Duo → D11.
+22. "Rebuild the inner-tall keyboard on the system keyboard panel and let it be put away" → D12–D14 (no questions: the research note had settled the approach).
+23. "收起 does nothing" → resign the focused terminal view directly. "Coming up the terminal is not pushed; going down there is an odd animation" → D14's ride. "A tap, not a double tap" → D13.
+24. "Put the outer and wide keyboards back, we don't need the swipe" → 粘贴 / 附件: keep them in the dock (recommended) / **back to main**.
