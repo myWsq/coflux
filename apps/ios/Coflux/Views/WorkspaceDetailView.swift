@@ -46,58 +46,18 @@ struct WorkspaceDetailView: View {
     @State private var dictationStage: DictationStage = .listening
     /// 逐任务离底态（plan 056）：true = 在底部。未上报（无输出/未滚动）视为在底
     @State private var atBottomByTask: [String: Bool] = [:]
-    /// The dock's resting height (the quick key rows, never the notice bar or the letter layer):
-    /// the terminal ends above it, so neither the notice bar nor the keyboard resizes the terminal
-    /// (D13).
+    /// The dock's resting height (the key rows, never the notice bar): the terminal ends above
+    /// it, so neither the notice bar nor the keyboard resizes the terminal (D13).
     @State private var restingDockHeight: CGFloat = 0
     /// The page's content size: decides where the toolbar items go.
     @State private var pageSize: CGSize = .zero
-    /// The page's leading and trailing safe-area insets: the system's rail sits in the wider one,
-    /// when it draws one, on either side.
-    @State private var sideInsets = EdgeInsets()
-    /// The page's widest side safe-area inset: the rail's width, when there is one.
-    private var railInset: CGFloat {
-        max(sideInsets.leading, sideInsets.trailing)
-    }
-    /// The widest side inset that can be the rail: it measures about 70–90 pt on the Duo, a
-    /// sidebar 260 pt or more.
-    static let widestRail: CGFloat = 120
-    /// How far the dock runs past the page's sides, and the page's clip opens: each side's inset
-    /// only where it is the rail. The split view's detail column has the sidebar's width as its
-    /// leading inset; reaching into that hid the dock's left keys behind the sidebar (seen on the
-    /// Duo), so a side wider than `widestRail` is left alone. Nothing without a rail.
-    private var railReach: EdgeInsets {
-        guard barsOnRail else { return EdgeInsets() }
-        func rail(_ inset: CGFloat) -> CGFloat {
-            inset <= Self.widestRail ? inset : 0
-        }
-        return EdgeInsets(top: 0, leading: rail(sideInsets.leading), bottom: 0, trailing: rail(sideInsets.trailing))
-    }
-    /// The sides the dock reaches under (`railReach`).
-    private var railEdges: Edge.Set {
-        var edges: Edge.Set = []
-        if railReach.leading > 0 { edges.insert(.leading) }
-        if railReach.trailing > 0 { edges.insert(.trailing) }
-        return edges
-    }
+    /// The page's widest side safe-area inset: the system's rail, when it draws one.
+    @State private var railInset: CGFloat = 0
     /// The page's size pinned while the compose layer is up (see `base`).
     @State private var frozenPageSize: CGSize?
 
     /// The size the page lays out at: pinned while composing, otherwise the live one.
     private var laidOutSize: CGSize { frozenPageSize ?? pageSize }
-    /// The dock's letter layer, swapped in for the quick rows by a swipe up: how much taller than
-    /// the resting dock the dock is (follows the finger, then animates open or shut), up to
-    /// `keypadHeight`, the letter layer's extra height. The terminal never resizes for it — it is
-    /// pushed up by the same amount, so its bottom rows (where agents and prompts live) stay just
-    /// above the dock and the PTY is never reflowed (user's call, 2026-11-08: no resize after the
-    /// drag). The price: the top rows of a top-anchored screen (a fresh shell, vim) sit out of
-    /// view while the letter layer is out.
-    @State private var keypadHeight: CGFloat = 0
-    @State private var keypadReveal: CGFloat = 0
-    /// keypadReveal when the current drag began; nil while no drag runs.
-    @State private var keypadDragStart: CGFloat?
-    /// The drag's translation when it was recognised: movement is measured from there.
-    @State private var keypadDragAnchor: CGFloat = 0
     /// The terminal's size as laid out, and the size it is pinned to while composing.
     @State private var liveTerminalSize: CGSize = .zero
     @State private var frozenTerminalSize: CGSize?
@@ -147,9 +107,8 @@ struct WorkspaceDetailView: View {
         members.first { $0.id == activeTaskID }
     }
 
-    /// The rail layouts: 粘贴 and 附件 are keys of the dock's quick layer, so 更多 leaves them out
-    /// and the rail's lower end stays empty. With horizontal bars (and in the tall layout) they
-    /// stay in 更多.
+    /// 附件 and 粘贴 go to the bottom bar (the lower end of the rail on the outer display and in
+    /// the split detail) where the bars are on the rail; with horizontal bars they stay in 更多.
     private var bottomBarItems: Bool {
         barsOnRail
     }
@@ -282,11 +241,10 @@ struct WorkspaceDetailView: View {
                 dictationBounds = frame
                 pageSize = frame.size
             }
-            .onGeometryChange(for: EdgeInsets.self) { proxy in
-                let insets = proxy.safeAreaInsets
-                return EdgeInsets(top: 0, leading: insets.leading, bottom: 0, trailing: insets.trailing)
-            } action: { insets in
-                sideInsets = insets
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                max(proxy.safeAreaInsets.leading, proxy.safeAreaInsets.trailing)
+            } action: { inset in
+                railInset = inset
             }
             .animation(.easeOut(duration: 0.15), value: dictationOverlayVisible)
             .sheet(isPresented: $showingPhotoPicker) {
@@ -388,16 +346,11 @@ struct WorkspaceDetailView: View {
             ZStack(alignment: .top) {
                 ZStack(alignment: .bottom) {
                     terminalColumn()
-                    // Beside a rail the dock's frame itself runs under it, across the window like
-                    // the system keyboard: laid out there, its keys are drawn and hit-tested in
-                    // the same place. (Pushing the keys past the dock with negative padding drew ⏎
-                    // under the rail while a tap there pressed →, seen on the Duo, 2026-11-17.)
                     dock
-                        .ignoresSafeArea(.container, edges: railEdges)
                 }
                 .padding(.top, barsOnRail ? Self.railTitleHeight : 0)
                 // With the bars on the rail the title row is the page's own: the name on the
-                // left, the avatars on the right, over the terminal the letter layer pushes up.
+                // left, the avatars on the right, over the terminal.
                 if barsOnRail {
                     HStack(spacing: 12) {
                         pageTitle
@@ -411,9 +364,7 @@ struct WorkspaceDetailView: View {
                     .background(Theme.terminal)
                 }
             }
-            // Open sideways by the rail's width, so the dock's letter layer can run under the
-            // rail; everything else here stays inside (the pager clips itself).
-            .clipShape(SidewaysOpenRectangle(leading: railReach.leading, trailing: railReach.trailing))
+            .clipped()
             // With the bars on the rail nothing is drawn across the top or the bottom (status,
             // camera and home indicator sit on the rail), yet the safe area keeps ~30 pt at each:
             // the title row and the keys take them.
@@ -613,9 +564,9 @@ struct WorkspaceDetailView: View {
         return clash ? taskTitle(task) : name
     }
 
-    /// Status strip + the pager. The terminal ends above the resting dock and rides up with the
-    /// dock's letter layer; in the tall layout it ends above the keyboard, whose secret-request
-    /// bar floats over its bottom rows here.
+    /// Status strip + the pager. The terminal ends above the dock; in the tall layout above the
+    /// keyboard, riding with it while it moves, and the secret-request bar floats over its bottom
+    /// rows here.
     private func terminalColumn() -> some View {
         pager
             // Floating over the terminal's bottom rows, never below them: a banner that comes and
@@ -659,8 +610,8 @@ struct WorkspaceDetailView: View {
                 }
             }
             .padding(.bottom, layout == .tall ? keyboardInset : restingDockHeight)
-        // Pushed up by the dock's letter layer, or by the tall layout's keyboard while it moves.
-        .offset(y: layout == .tall ? -keyboardLift : -keypadReveal)
+        // Pushed up by the tall layout's keyboard while it moves.
+        .offset(y: layout == .tall ? -keyboardLift : 0)
     }
 
     private var pendingSecretName: String? {
@@ -725,14 +676,7 @@ struct WorkspaceDetailView: View {
             client: client,
             task: activeTask,
             bottomGap: barsOnRail ? TerminalInputArea.railBottomGap : 8,
-            keypadReveal: keypadReveal,
-            onKeypadHeight: { keypadHeight = $0 },
             onRestingHeight: { restingDockHeight = $0 },
-            onKeypadDrag: { keypadDragChanged($0) },
-            onKeypadDragEnd: { keypadDragEnded($0) },
-            onKeypadToggle: { toggleKeypad() },
-            onPickPhoto: { showingPhotoPicker = true },
-            onPickFile: { showingFilePicker = true },
             onOpenSecret: { openSecretSheet() },
             onCompose: {
                 guard !dictationOverlayVisible else { return }
@@ -941,11 +885,11 @@ struct WorkspaceDetailView: View {
                 .visibilityPriority(.high)
             ToolbarItem(placement: .topBarTrailing) { moreMenu }
                 .visibilityPriority(.high)
-            // No bottom-bar items: 粘贴 and 附件 are keys of the dock's quick layer, which runs
-            // under the rail's lower end.
+            ToolbarItem(placement: .bottomBar) { attachMenu }
+                .visibilityPriority(.low)
+            ToolbarItem(placement: .bottomBar) { pasteButton }
         } else {
-            // The tall layout's keyboard: tapping the terminal brings it up too, but a program
-            // that takes the mouse (Claude Code's full screen) gets the tap instead.
+            // The tall layout's keyboard, which a tap on the terminal also brings up.
             if layout == .tall {
                 ToolbarItem(placement: .topBarTrailing) { keyboardButton }
                     .visibilityPriority(.high)
@@ -967,65 +911,25 @@ struct WorkspaceDetailView: View {
         }
     }
 
-    // MARK: - Swapping in the letter layer
-
-    /// The finger moved, over either of the dock's layers: the dock follows it 1:1 from where the
-    /// drag was recognised (no jump by the gesture's minimum distance), and past either end it
-    /// gives with a rubber band.
-    private func keypadDragChanged(_ translation: CGFloat) {
-        // While talking the finger slides over the dock onto 发送 / 取消: not a keypad drag.
-        if dictationOverlayVisible {
-            if keypadDragStart != nil { setKeypad(open: keypadReveal > keypadHeight / 2) }
-            return
+    private var attachMenu: some View {
+        Menu {
+            Button("相册", systemImage: "photo") { showingPhotoPicker = true }
+            Button("文件", systemImage: "folder") { showingFilePicker = true }
+        } label: {
+            Label("附件", systemImage: "paperclip")
         }
-        guard keypadHeight > 0 else { return }
-        if keypadDragStart == nil {
-            keypadDragStart = keypadReveal
-            keypadDragAnchor = translation
-        }
-        let raw = (keypadDragStart ?? 0) - (translation - keypadDragAnchor)
-        keypadReveal = Self.rubberBand(raw, limit: keypadHeight)
+        .disabled(keySender.sessionID == nil || keySender.uploading)
+        .accessibilityLabel("上传文件到终端")
     }
 
-    /// Inside 0…limit unchanged; beyond it the excess is damped like UIScrollView's bounce. Below
-    /// 0 the dock cannot shrink further, so the overshoot is simply held at 0.
-    private static func rubberBand(_ value: CGFloat, limit: CGFloat) -> CGFloat {
-        if value <= 0 { return 0 }
-        guard value > limit else { return value }
-        let excess = value - limit
-        let dimension: CGFloat = 120
-        return limit + (1 - 1 / (excess * 0.55 / dimension + 1)) * dimension
-    }
-
-    /// Released: a clear flick or pull settles in its direction, however short (a small swipe down
-    /// must swap back — needing half the letter layer's extra height made it feel ignored); a
-    /// hesitant release settles by where the dock is. Short windows too: the terminal rides up
-    /// rather than resizing, whatever the window's height.
-    private func keypadDragEnded(_ predictedTranslation: CGFloat) {
-        guard keypadDragStart != nil else { return }
-        keypadDragStart = nil
-        let open: Bool
-        if predictedTranslation < -24 {
-            open = true
-        } else if predictedTranslation > 24 {
-            open = false
-        } else {
-            open = keypadReveal > keypadHeight / 2
+    /// 粘贴: plan 071's behaviour — an image on the clipboard is uploaded, text is pasted.
+    private var pasteButton: some View {
+        Button {
+            keySender.paste()
+        } label: {
+            Label("粘贴", systemImage: "doc.on.clipboard")
         }
-        setKeypad(open: open)
-    }
-
-    /// VoiceOver's action: swaps to the other layer.
-    private func toggleKeypad() {
-        setKeypad(open: keypadReveal < keypadHeight / 2)
-    }
-
-    /// Animates the letter layer in or out with a little spring; the terminal rides along.
-    private func setKeypad(open: Bool) {
-        keypadDragStart = nil
-        withAnimation(.spring(response: 0.36, dampingFraction: 0.78)) {
-            keypadReveal = open ? keypadHeight : 0
-        }
+        .disabled(keySender.sessionID == nil || keySender.uploading)
     }
 
     private var moreMenu: some View {

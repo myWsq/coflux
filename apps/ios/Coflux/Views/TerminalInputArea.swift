@@ -18,7 +18,7 @@ enum ComposerPayload {
 }
 
 /// Sends keys and uploads to the active terminal's session. Shared by the dock's key row and the
-/// full keypad, so every key sends exactly what the old control pad sent.
+/// full keyboard, so every key sends exactly what the old control pad sent.
 @MainActor
 struct TerminalKeySender {
     let client: CofluxClient
@@ -218,10 +218,10 @@ struct TerminalKey: View {
 }
 
 /// A key that repeats (arrows, backspace): a tap sends once on release; held for 0.35 s it sends
-/// at once and then every 80 ms until released. A finger that moves past the dock's drag
-/// threshold cancels the key without sending, so a swipe that starts on it moves the dock
-/// instead. (It used to send on touch-down, like a hardware key, which fired an arrow at the
-/// start of every swipe begun on one — seen on the Duo, 2026-11-10.)
+/// at once and then every 80 ms until released. A finger that wanders more than 10 pt cancels
+/// the key without sending: a slip is not a press. (It used to send on touch-down, like a
+/// hardware key, which fired an arrow at the start of every swipe begun on one — seen on the Duo,
+/// 2026-11-10.)
 struct RepeatKey: View {
     let sender: TerminalKeySender
     var label: String?
@@ -229,8 +229,7 @@ struct RepeatKey: View {
     var height: CGFloat = Theme.Metrics.keyHeight
     let bytes: () -> String
 
-    /// How far the finger may wander before the touch counts as a swipe: the dock's drag
-    /// threshold, so the key gives up exactly when the dock starts to follow.
+    /// How far the finger may wander before the touch is no longer a press.
     private static let slop: CGFloat = 10
     /// Also the full keyboard's repeat timing (`FullKeyBlockView`).
     static let holdDelay: Duration = .milliseconds(350)
@@ -247,7 +246,6 @@ struct RepeatKey: View {
         KeyCap(label: label, systemImage: systemImage, height: height)
             .opacity(phase == .pressed || phase == .repeating ? 0.6 : 1)
             .animation(.easeOut(duration: 0.08), value: phase)
-            // Global coordinates: the dock moves under the finger once it starts to follow.
             .gesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .global)
                     .updating($touching) { _, state, _ in state = true }
@@ -316,20 +314,16 @@ struct RepeatKey: View {
 
 // MARK: - The dock
 
-/// The terminal page's dock: an optional secret-request bar over one of two key layers, pinned to
-/// the bottom of the content area. Typing lives on the 输入 toolbar item; talking on the quick
-/// rows' microphone key (hold).
+/// The terminal page's dock: an optional secret-request bar over a fixed key row, pinned to the
+/// bottom of the content area. Typing lives on the 输入 toolbar item; talking on the row's
+/// microphone key (hold).
 ///
-/// - Quick layer (at rest): two rows of the keys a terminal needs most, the same whatever the
-///   agent is doing (user's call, 2026-11-10: a waiting agent gets no banner and no option
-///   keys — its menu is answered with the ordinary keys).
-/// - Letter layer: a swipe up over the quick layer swaps the whole dock for lower-case letters
-///   and digits (`FullKeyBlock` with the letter layout), following the finger; a swipe down over
-///   the letter layer swaps it back. The dock grows above the quick layer by `keypadReveal` and
-///   the two layers cross-fade; the host owns `keypadReveal`, snaps it open or shut on release,
-///   and pushes the terminal up by the same amount. No key changes the layer.
-/// - The quick layer has one fixed height, and the secret-request bar floats above the dock
-///   outside its measured size, so it never changes the terminal's size.
+/// - Key row: the same keys whatever the agent is doing (user's call, 2026-11-10: a waiting
+///   agent gets no banner and no option keys — its menu is answered with the ordinary keys).
+/// - Nothing to pull out (user's call, 2026-11-18): the extra keys a swipe up used to bring out,
+///   and later the letter layer that replaced them, went unused.
+/// - The row has one fixed height, and the secret-request bar floats above the dock outside its
+///   measured size, so it never changes the terminal's size.
 ///
 /// 终端本体是纯显示（DisplayOnlyTerminalView），软键盘输入全部从这里与成文层走 client.sendInput。
 struct TerminalInputArea: View {
@@ -337,21 +331,8 @@ struct TerminalInputArea: View {
     let task: Coflux_V1_Task?
     /// Space below the keys: `railBottomGap` where the page runs to the screen's bottom edge.
     var bottomGap: CGFloat = 8
-    /// How far the letter layer is out: 0 (quick layer) … `letterLift` (letter layer).
-    var keypadReveal: CGFloat = 0
-    /// How much taller the letter layer is than the quick layer (`letterLift`).
-    let onKeypadHeight: (CGFloat) -> Void
-    /// The resting dock's height (the quick layer): the terminal ends above it.
+    /// The resting dock's height (the key rows): the terminal ends above it.
     let onRestingHeight: (CGFloat) -> Void
-    /// A vertical drag over the keys: the translation so far.
-    let onKeypadDrag: (CGFloat) -> Void
-    /// The drag ended: its predicted final translation (a flick carries on).
-    let onKeypadDragEnd: (CGFloat) -> Void
-    /// VoiceOver's swap between the two layers.
-    let onKeypadToggle: () -> Void
-    /// 附件's choices: pick a photo, or a file, to upload to the terminal.
-    let onPickPhoto: () -> Void
-    let onPickFile: () -> Void
     /// Open the secret request sheet of the active terminal.
     let onOpenSecret: () -> Void
     /// The input key's tap: the compose layer with the system keyboard.
@@ -362,16 +343,6 @@ struct TerminalInputArea: View {
     let onDictateMove: (CGPoint) -> Void
     let onDictateEnd: () -> Void
     let onDictateAbort: () -> Void
-
-    /// A drag over the quick layer is under way. Resets by itself however the drag ends —
-    /// including when the system cancels it, where `onEnded` never runs; the reset then settles
-    /// the dock.
-    @GestureState private var draggingKeypad = false
-    /// The last drag's predicted end, for settling a cancelled drag.
-    @State private var lastPredictedTranslation: CGFloat = 0
-    /// A swipe over the letter layer is under way (reported by the letter surface itself, which
-    /// also reports its end when cancelled or taken away).
-    @State private var swipingLetters = false
 
     private var sender: TerminalKeySender {
         TerminalKeySender(client: client, task: task)
@@ -387,45 +358,14 @@ struct TerminalInputArea: View {
     }
 
     private var dock: some View {
-        let lift = Self.letterLift
-        // 0 … 1: how far the letter layer is out.
-        let progress = lift > 0 ? min(max(keypadReveal / lift, 0), 1) : 0
-        let lettersShown = progress > 0.5
-        // One layer takes touches at a time. A drag keeps the layer it began on touchable to
-        // its end: dropping hit testing mid-drag would cancel it and leave the dock half out.
-        let quickTouchable = (!lettersShown && !swipingLetters) || draggingKeypad
-        let lettersTouchable = (lettersShown && !draggingKeypad) || swipingLetters
-        return ZStack(alignment: .bottom) {
-            quickLayer
-                .opacity(1 - Self.fade(progress, from: 0, to: 0.6))
-                .allowsHitTesting(quickTouchable)
-                .accessibilityHidden(lettersShown)
-            letterLayer
-                .opacity(Self.fade(progress, from: 0.4, to: 1))
-                .allowsHitTesting(lettersTouchable)
-                .accessibilityHidden(!lettersShown)
-        }
-        // The dock grows above the resting quick layer by `keypadReveal`. Both layers sit on its
-        // bottom edge, so the taller letter layer comes out from the bottom up as it grows.
-        .frame(height: Self.quickRowsHeight + Self.topPadding + bottomGap + max(0, keypadReveal), alignment: .bottom)
-        // Clipped to the dock's height, so the letter layer shows only as far as the dock has
-        // grown. Beside a rail the host lets the whole dock reach under it (`ignoresSafeArea`), so
-        // the keys are laid out, drawn and hit-tested across the full width alike.
-        .clipped()
-        .background(Theme.terminal)
-        // From static row metrics, so it never feeds back (see `letterLift`).
-        .onAppear { onKeypadHeight(lift) }
-        // A drag the system cancelled never reaches onEnded: settle it here. After a normal end
-        // this second call finds no drag running and does nothing.
-        .onChange(of: draggingKeypad) { _, dragging in
-            if !dragging { onKeypadDragEnd(lastPredictedTranslation) }
-        }
-        // No handle (user's call, 2026-11-08): the swipe over the keys is the whole gesture.
-        // VoiceOver gets it as an action.
-        .accessibilityAction(named: lettersShown ? "快捷键" : "字母键盘") { onKeypadToggle() }
-        // Outside the measured size, floating just above the dock's top edge — so it rises with
-        // the letter layer — over the terminal's last line: the notice never resizes the
-        // terminal (D13).
+        keyRows
+            .padding(.horizontal, Self.sideInset)
+            .padding(.top, 8)
+            .padding(.bottom, bottomGap)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onRestingHeight($0) }
+            .background(Theme.terminal)
+        // Outside the measured size, floating just above the dock's top edge over the terminal's
+        // last line: the notice never resizes the terminal (D13).
         .overlay(alignment: .top) {
             notice
                 .padding(.horizontal, Self.sideInset)
@@ -433,93 +373,13 @@ struct TerminalInputArea: View {
         }
     }
 
-    /// The quick rows, measured: their height is the resting dock's.
-    private var quickLayer: some View {
-        keyRows
-            .padding(.horizontal, Self.sideInset)
-            .padding(.top, Self.topPadding)
-            .padding(.bottom, bottomGap)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onRestingHeight($0) }
-            // One vertical drag over the whole layer — keys and gaps: up brings the letter layer
-            // out. Simultaneous, so it never takes a key's tap away; per-key high-priority drags
-            // lost to the keys' own gestures on the device. On this layer only, so it never sees
-            // the letter layer's touches, which report their own swipe. The host ignores it
-            // while talking, where the finger slides up from the input key onto 发送 / 取消.
-            .contentShape(Rectangle())
-            .simultaneousGesture(keypadDrag(minimumDistance: 10))
-    }
-
-    /// Lower-case letters and digits laid out like the iOS system keyboard, as one multi-touch
-    /// surface (`FullKeyBlock`, letter layout) with 42 pt keys, wired to the active terminal;
-    /// dimmed and inert while it does not run. Always mounted, so a swipe begun on it runs to
-    /// its end. Its own vertical swipe drives the dock like the quick layer's drag.
-    private var letterLayer: some View {
-        FullKeyBlock(
-            layout: .letters,
-            sender: sender,
-            keyHeight: Theme.Metrics.letterKeyHeight,
-            onSwipe: { translation in
-                swipingLetters = true
-                onKeypadDrag(translation)
-            },
-            onSwipeEnd: { predictedTranslation in
-                swipingLetters = false
-                onKeypadDragEnd(predictedTranslation)
-            }
-        )
-        .frame(height: Self.letterRowsHeight)
-        .padding(.horizontal, Self.sideInset)
-        .padding(.top, Self.topPadding)
-        .padding(.bottom, bottomGap)
-    }
-
-    /// `progress` eased onto 0 … 1 between `from` and `to`: the layers' cross-fade.
-    private static func fade(_ progress: CGFloat, from: CGFloat, to: CGFloat) -> CGFloat {
-        let t = min(max((progress - from) / (to - from), 0), 1)
-        return t * t * (3 - 2 * t)
-    }
-
     /// The keys' side margins: nearly flush, lined up with the terminal's text above.
     static let sideInset: CGFloat = 4
-
-    /// Above either layer's keys.
-    private static let topPadding: CGFloat = 8
-    /// The gap between the quick rows and between their keys.
-    private static let quickSpacing: CGFloat = 7
-    /// The two quick rows' height.
-    private static var quickRowsHeight: CGFloat {
-        Theme.Metrics.keyHeight * 2 + quickSpacing
-    }
-
-    /// The letter block's height: five 42 pt rows 10 pt apart, 250 pt.
-    private static var letterRowsHeight: CGFloat {
-        FullKeyBlockView.height(keyHeight: Theme.Metrics.letterKeyHeight, layout: .letters)
-    }
-
-    /// How much taller the letter layer is than the quick layer (both share the top padding and
-    /// the bottom gap). From the static row metrics, never from a measurement of the dock: its
-    /// height follows `keypadReveal`, and feeding a measurement of it back spun SwiftUI in an
-    /// endless layout loop on the Duo (see `keyRows`).
-    static var letterLift: CGFloat {
-        letterRowsHeight - quickRowsHeight
-    }
 
     /// The keys' bottom gap where the page runs to the screen's bottom edge (bars on the rail):
     /// their bottom edge lines up with the rail's lowest button, measured on the Duo's outer
     /// display. Elsewhere the safe area already keeps them off the edge.
     static let railBottomGap: CGFloat = 25
-
-    /// Global coordinates: the dock moves under the finger while it drags, and a local
-    /// translation would feed back into itself.
-    private func keypadDrag(minimumDistance: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: minimumDistance, coordinateSpace: .global)
-            .updating($draggingKeypad) { _, state, _ in state = true }
-            .onChanged { value in
-                lastPredictedTranslation = value.predictedEndTranslation.height
-                onKeypadDrag(value.translation.height)
-            }
-            .onEnded { onKeypadDragEnd($0.predictedEndTranslation.height) }
-    }
 
     // MARK: Notice bar
 
@@ -529,36 +389,30 @@ struct TerminalInputArea: View {
 
     // MARK: Key row
 
-    /// Two rows on eight equal columns, 粘贴 and 附件 leading, the microphone two columns wide
-    /// beside ↑ and a tall ⏎ spanning both rows (user's layout, 2026-11-08; 粘贴 and 附件 moved in
-    /// from the rail's bottom end, 2026-11-17):
+    /// Two rows on seven equal columns, the microphone two columns wide beside ↑ and a tall ⏎
+    /// spanning both rows (user's layout, 2026-11-08):
     ///
-    ///     📋  esc  tab  [ ⌨|🎤 ]  ↑  ⌫  ⏎
-    ///     📎  ^C   ^D   /    ←    ↓  →  ⏎
-    ///
-    /// A swipe up over the rows brings the letter layer out; sliding up from the microphone while
-    /// talking (onto 发送 / 取消) never moves it.
+    ///     esc  tab  [  🎤  ]  ↑  ⌫  ⏎
+    ///     ^C   ^D   /    ←    ↓  →  ⏎
     private var keyRows: some View {
         let height = Theme.Metrics.keyHeight
-        let spacing = Self.quickSpacing
+        let spacing: CGFloat = 7
         // The column width comes from the space offered, never from a measurement of the keys:
         // sizing the keys from the dock's own measured width fed back into that width and spun
         // SwiftUI in an endless layout loop until the watchdog killed the app (seen on the Duo).
         return GeometryReader { proxy in
-            let column = max(0, (proxy.size.width - spacing * 7) / 8)
+            let column = max(0, (proxy.size.width - spacing * 6) / 7)
             keyColumns(column: column, height: height, spacing: spacing)
         }
-        .frame(height: Self.quickRowsHeight)
+        .frame(height: height * 2 + spacing)
     }
 
-    /// Eight columns of `column` each: ⏎ takes one, the microphone two; every other key of a row
-    /// takes an equal share of what is left, one column each.
+    /// Seven columns of `column` each: ⏎ takes one, the microphone two.
     private func keyColumns(column: CGFloat, height: CGFloat, spacing: CGFloat) -> some View {
         HStack(spacing: spacing) {
             VStack(spacing: spacing) {
                 HStack(spacing: spacing) {
                     terminalKeys {
-                        pasteKey
                         TerminalKey(sender: sender, label: "esc") { "\u{1b}" }
                         TerminalKey(sender: sender, label: "tab") { "\t" }
                     }
@@ -572,7 +426,6 @@ struct TerminalInputArea: View {
                 }
                 HStack(spacing: spacing) {
                     terminalKeys {
-                        attachKey
                         TerminalKey(sender: sender, label: "^C", style: .destructive) { "\u{03}" }
                         TerminalKey(sender: sender, label: "^D") { "\u{04}" }
                         TerminalKey(sender: sender, label: "/") { "/" }
@@ -598,37 +451,6 @@ struct TerminalInputArea: View {
         }
         .disabled(sender.sessionID == nil)
         .opacity(sender.sessionID == nil ? 0.45 : 1)
-    }
-
-    /// 粘贴: an image on the clipboard is uploaded, text is pasted (`TerminalKeySender.paste`).
-    /// Pasted text already plays the keys' haptic; every other outcome plays it here.
-    private var pasteKey: some View {
-        let sender = sender
-        return Button {
-            let pasteboard = UIPasteboard.general
-            if pasteboard.hasImages || !pasteboard.hasStrings {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            }
-            sender.paste()
-        } label: {
-            KeyCap(systemImage: "doc.on.clipboard")
-        }
-        .buttonStyle(KeyPressStyle())
-        .disabled(sender.uploading)
-        .accessibilityLabel("粘贴")
-    }
-
-    /// 附件: 相册 or 文件, uploaded to the terminal by the host's pickers.
-    private var attachKey: some View {
-        Menu {
-            Button("相册", systemImage: "photo") { onPickPhoto() }
-            Button("文件", systemImage: "folder") { onPickFile() }
-        } label: {
-            KeyCap(systemImage: "paperclip")
-        }
-        .buttonStyle(KeyPressStyle())
-        .disabled(sender.uploading)
-        .accessibilityLabel("上传文件到终端")
     }
 
     /// Hold to talk (the dictation overlay covers the page; slide onto 发送 / 取消 or lift for
@@ -663,28 +485,12 @@ struct TerminalInputArea: View {
     }
 }
 
-/// The bounds, widened by `leading` and `trailing` on those sides: a clip that keeps its top and
-/// bottom but lets the dock's letter layer run under the rail beside it, and only there. With no
-/// widening it is `clipped()`. Leading is the left edge: the app lays out left to right.
-struct SidewaysOpenRectangle: Shape {
-    var leading: CGFloat
-    var trailing: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        Path(CGRect(
-            x: rect.minX - leading,
-            y: rect.minY,
-            width: rect.width + leading + trailing,
-            height: rect.height
-        ))
-    }
-}
-
 // MARK: - Secret request bar
 
-/// The active terminal's pending secret request as a bar (tap to provide it). Shared by the dock
-/// and the full keyboard, which both float it just above their top edge, outside their measured
-/// height, so it never resizes the terminal (D13). Empty while nothing is pending.
+/// The active terminal's pending secret request as a bar (tap to provide it). The dock floats it
+/// just above its top edge, outside its measured height; the tall layout over the terminal's
+/// bottom rows, above its keyboard. Either way it never resizes the terminal (D13). Empty while
+/// nothing is pending.
 struct SecretRequestNotice: View {
     let client: CofluxClient
     let task: Coflux_V1_Task?
