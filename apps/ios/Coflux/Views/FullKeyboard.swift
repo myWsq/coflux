@@ -8,25 +8,21 @@ import UIKit
 /// The tall layout's full-size terminal keyboard (mockup
 /// `wiki/plans/20261110-ios-inner-tall-keyboard-mockup.html`): a Mac layout whose keys send bytes
 /// straight to the active terminal, with no input method in between. It replaces the dock in
-/// `ShellLayout.tall`; the other layouts keep `TerminalInputArea`.
+/// `ShellLayout.tall`, where the system presents it in the keyboard's place as the terminal's
+/// input view (`TerminalKeyboardPanel`); the other layouts keep `TerminalInputArea`.
 ///
-/// - The Claude row on top (SwiftUI keys): esc, ⇧⇥ 模式, ^C, 粘贴 and 中文 (the compose layer).
-///   It is the same whatever the agent is doing (D9).
+/// - The Claude row on top (SwiftUI keys): esc, ⇧⇥ 模式, ^C, 粘贴, 中文 (the compose layer) and
+///   收起, which puts the keyboard away. It is the same whatever the agent is doing (D9).
 /// - The five Mac rows below are one UIKit touch surface (`FullKeyBlockView`), so several fingers
 ///   can press at once (hold ctrl, tap c) and keys send on release.
 /// - Space types a space on a tap and talks on a hold.
-/// - The secret-request bar floats above the keyboard's top edge, outside its measured height.
 struct FullTerminalKeyboard: View {
     let client: CofluxClient
     let task: Coflux_V1_Task?
-    /// Every row's height: `flatKeyHeight`, or the share of the region below the fold.
-    var keyHeight: CGFloat = Self.flatKeyHeight
-    /// The keyboard's measured height (the secret bar left out).
-    let onHeight: (CGFloat) -> Void
-    /// Open the secret request sheet of the active terminal.
-    let onOpenSecret: () -> Void
     /// 中文: the compose layer with the system keyboard.
     let onCompose: () -> Void
+    /// 收起: put the keyboard away.
+    let onDismiss: () -> Void
     /// Space held to talk; `onDictateMove` gets window coordinates.
     let onDictatePrewarm: () -> Void
     let onDictateBegin: () -> Void
@@ -34,16 +30,15 @@ struct FullTerminalKeyboard: View {
     let onDictateEnd: () -> Void
     let onDictateAbort: () -> Void
 
-    /// The key height fully open (D8).
-    static let flatKeyHeight: CGFloat = 48
+    /// Every row's height (D8).
+    static let keyHeight: CGFloat = 48
     static let topPadding: CGFloat = 8
     static let bottomPadding: CGFloat = 8
 
-    /// The key height that lets all six rows share `height` (the laptop pose's region below the
-    /// fold), never below the flat one.
-    static func keyHeight(filling height: CGFloat) -> CGFloat {
-        let rows = height - topPadding - bottomPadding - FullKeyBlockView.Layout.mac.rowGap * 5
-        return max(flatKeyHeight, (rows / 6).rounded(.down))
+    /// The whole keyboard's height: the Claude row over the five Mac rows.
+    static var height: CGFloat {
+        topPadding + keyHeight + FullKeyBlockView.Layout.mac.rowGap
+            + FullKeyBlockView.height(keyHeight: keyHeight, layout: .mac) + bottomPadding
     }
 
     private var sender: TerminalKeySender {
@@ -54,82 +49,80 @@ struct FullTerminalKeyboard: View {
         sender.sessionID != nil
     }
 
-    private var pendingSecretName: String? {
-        task.flatMap { client.pendingSecretRequests(taskID: $0.id).first?.name }
-    }
-
     var body: some View {
         VStack(spacing: FullKeyBlockView.Layout.mac.rowGap) {
             claudeRow
             FullKeyBlock(
                 layout: .mac,
                 sender: sender,
-                keyHeight: keyHeight,
+                keyHeight: Self.keyHeight,
                 onDictatePrewarm: onDictatePrewarm,
                 onDictateBegin: onDictateBegin,
                 onDictateMove: onDictateMove,
                 onDictateEnd: onDictateEnd,
                 onDictateAbort: onDictateAbort
             )
-            .frame(height: FullKeyBlockView.height(keyHeight: keyHeight, layout: .mac))
+            .frame(height: FullKeyBlockView.height(keyHeight: Self.keyHeight, layout: .mac))
         }
         .padding(.horizontal, TerminalInputArea.sideInset)
         .padding(.top, Self.topPadding)
         .padding(.bottom, Self.bottomPadding)
+        .frame(maxHeight: .infinity, alignment: .top)
         .background(Theme.background)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeight($0) }
-        // Outside the measured size, just above the keyboard's top edge over the terminal's last
-        // line: the bar never resizes the terminal (D10).
-        .overlay(alignment: .top) {
-            SecretRequestNotice(client: client, task: task, onOpen: onOpenSecret)
-                .padding(.horizontal, TerminalInputArea.sideInset)
-                .alignmentGuide(.top) { $0[.bottom] }
-        }
-        .animation(.smooth(duration: 0.2), value: pendingSecretName)
     }
 
     // MARK: Claude row
 
-    /// esc (7) · ⇧⇥ 模式 (10) · ^C (7) · gap (18) · 粘贴 (7) · 中文 (9), on the block's 58 columns.
+    /// esc (7) · ⇧⇥ 模式 (10) · ^C (7) · gap (11) · 粘贴 (7) · 中文 (9) · 收起 (7), on the block's
+    /// 58 columns. 收起 works whether or not the terminal runs.
     private var claudeRow: some View {
-        let height = keyHeight
+        let height = Self.keyHeight
         // The unit comes from the width offered, never from a measurement of the keys (the
         // layout loop noted in `TerminalInputArea.keyRows`).
         return GeometryReader { proxy in
             let unit = proxy.size.width / FullKeyBlockView.Layout.mac.columns
             HStack(spacing: 0) {
-                slot(7, unit: unit) {
-                    TerminalKey(sender: sender, label: "esc", height: height, functionSurface: true) { "\u{1b}" }
-                        .accessibilityLabel("Escape")
-                }
-                slot(10, unit: unit) {
-                    TerminalKey(sender: sender, label: "⇧⇥ 模式", height: height, functionSurface: true) { "\u{1b}[Z" }
-                        .accessibilityLabel("Shift Tab，切换模式")
-                }
-                slot(7, unit: unit) {
-                    TerminalKey(sender: sender, label: "^C", style: .destructive, height: height, functionSurface: true) {
-                        "\u{03}"
+                HStack(spacing: 0) {
+                    slot(7, unit: unit) {
+                        TerminalKey(sender: sender, label: "esc", height: height, functionSurface: true) { "\u{1b}" }
+                            .accessibilityLabel("Escape")
                     }
-                    .accessibilityLabel("Control C")
+                    slot(10, unit: unit) {
+                        TerminalKey(sender: sender, label: "⇧⇥ 模式", height: height, functionSurface: true) { "\u{1b}[Z" }
+                            .accessibilityLabel("Shift Tab，切换模式")
+                    }
+                    slot(7, unit: unit) {
+                        TerminalKey(sender: sender, label: "^C", style: .destructive, height: height, functionSurface: true) {
+                            "\u{03}"
+                        }
+                        .accessibilityLabel("Control C")
+                    }
+                    Color.clear
+                        .frame(width: max(0, unit * 11))
+                        .accessibilityHidden(true)
+                    slot(7, unit: unit) {
+                        pasteKey(height: height)
+                    }
+                    slot(9, unit: unit) {
+                        Button(action: onCompose) {
+                            KeyCap(label: "中文", height: height, functionSurface: true)
+                        }
+                        .buttonStyle(KeyPressStyle())
+                        .accessibilityLabel("中文输入")
+                    }
                 }
-                Color.clear
-                    .frame(width: max(0, unit * 18))
-                    .accessibilityHidden(true)
+                .disabled(!running)
+                .opacity(running ? 1 : FullKeyBlockView.inertAlpha)
                 slot(7, unit: unit) {
-                    pasteKey(height: height)
-                }
-                slot(9, unit: unit) {
-                    Button(action: onCompose) {
-                        KeyCap(label: "中文", height: height, functionSurface: true)
+                    Button(action: onDismiss) {
+                        KeyCap(systemImage: "keyboard.chevron.compact.down", height: height, functionSurface: true)
                     }
                     .buttonStyle(KeyPressStyle())
-                    .accessibilityLabel("中文输入")
+                    .accessibilityLabel("收起键盘")
                 }
             }
         }
         .frame(height: height)
-        .disabled(!running)
-        .opacity(running ? 1 : FullKeyBlockView.inertAlpha)
     }
 
     private func slot(_ span: CGFloat, unit: CGFloat, @ViewBuilder _ key: () -> some View) -> some View {
@@ -450,7 +443,7 @@ final class FullKeyBlockView: UIView {
 
     // MARK: Inputs
 
-    var keyHeight: CGFloat = FullTerminalKeyboard.flatKeyHeight {
+    var keyHeight: CGFloat = FullTerminalKeyboard.keyHeight {
         didSet {
             guard keyHeight != oldValue else { return }
             setNeedsLayout()

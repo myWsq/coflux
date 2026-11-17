@@ -20,23 +20,49 @@ final class TerminalModeRegistry {
         let applicationCursor: () -> Bool
         let keyboardEnhanced: () -> Bool
         let scrollToBottom: () -> Void
+        let focus: () -> Void
     }
 
     private var entries: [String: Entry] = [:]
+    /// A terminal asked to take first responder before its view registered.
+    private var pendingFocus: String?
 
     func register(
         taskID: String,
         token: UUID,
         applicationCursor: @escaping () -> Bool,
         keyboardEnhanced: @escaping () -> Bool,
-        scrollToBottom: @escaping () -> Void
+        scrollToBottom: @escaping () -> Void,
+        focus: @escaping () -> Void
     ) {
         entries[taskID] = Entry(
             token: token,
             applicationCursor: applicationCursor,
             keyboardEnhanced: keyboardEnhanced,
-            scrollToBottom: scrollToBottom
+            scrollToBottom: scrollToBottom,
+            focus: focus
         )
+        if pendingFocus == taskID {
+            pendingFocus = nil
+            focusSoon(focus)
+        }
+    }
+
+    /// Makes the terminal's view first responder, so the system presents its input view (the
+    /// tall layout's keyboard). A view that has not registered yet takes it when it does.
+    func focus(taskID: String) {
+        if let entry = entries[taskID] {
+            pendingFocus = nil
+            focusSoon(entry.focus)
+        } else {
+            pendingFocus = taskID
+        }
+    }
+
+    /// Outside the current SwiftUI update: taking first responder posts the keyboard's
+    /// notifications at once, and the page sets its state from them.
+    private func focusSoon(_ focus: @escaping () -> Void) {
+        DispatchQueue.main.async { focus() }
     }
 
     /// Removes the entry only while it is still the caller's.
@@ -75,6 +101,9 @@ struct TerminalHostView: UIViewRepresentable {
     var onSizeChanged: ((UInt32, UInt32) -> Void)?
     /// 离底态变化上报（plan 056）：true = 已在底部。详情页据此显隐滚到底浮键
     var onAtBottomChanged: ((Bool) -> Void)?
+    /// The keyboard the system presents while this view is first responder (the tall layout's
+    /// `TerminalKeyboardPanel`); nil keeps the system keyboard away (plan 053).
+    var keyboard: UIView?
 
     /// ANSI 16 色对齐 web xterm theme（terminal-pane.tsx:197-211）。web 未指定的
     /// bright 位沿用 normal 同色（brightBlack/brightWhite 例外），保持双端观感一致。
@@ -93,8 +122,9 @@ struct TerminalHostView: UIViewRepresentable {
         let view = CofluxTerminalView(frame: .zero)
         // 纯显示化（plan 053）：inputView 置空视图挡系统键盘（点按不再弹）、
         // 置 nil 去内置快捷条；保留 firstResponder → 长按选择/拷贝、外接硬件
-        // 键盘直通不受影响。软键盘输入一律走 TerminalInputArea。
-        view.inputView = UIView()
+        // 键盘直通不受影响。软键盘输入一律走 TerminalInputArea。The tall layout gives its
+        // own keyboard instead (`keyboard`), which the system presents in the keyboard's place.
+        view.inputView = keyboard ?? context.coordinator.blankInput
         view.inputAccessoryView = nil
         // 点状态栏回顶是 UIScrollView 系统默认，终端场景纯误触源（plan 056）；
         // 反向的滚到底走右下浮键
@@ -124,6 +154,12 @@ struct TerminalHostView: UIViewRepresentable {
         coordinator.taskID = taskID
         coordinator.isOwner = ownerCheck()
         coordinator.bind(sessionID: sessionID)
+        // The layout changed into or out of the tall one: swap the keyboard, at once if it shows.
+        let input = keyboard ?? coordinator.blankInput
+        if uiView.inputView !== input {
+            uiView.inputView = input
+            if uiView.isFirstResponder { uiView.reloadInputViews() }
+        }
         guard coordinator.isOwner() else { return }
         TerminalModeRegistry.shared.register(
             taskID: taskID,
@@ -138,6 +174,9 @@ struct TerminalHostView: UIViewRepresentable {
                 // after the jump and the view bounces against the bottom a few times.
                 uiView.setContentOffset(uiView.contentOffset, animated: false)
                 uiView.scroll(toPosition: 1.0)
+            },
+            focus: { [weak uiView] in
+                (uiView as? CofluxTerminalView)?.takeFocus()
             }
         )
     }
@@ -170,6 +209,9 @@ struct TerminalHostView: UIViewRepresentable {
         private let onAtBottomChanged: ((Bool) -> Void)?
         private var lastAtBottom: Bool?
         weak var terminalView: TerminalView?
+        /// The input view that keeps the system keyboard away; one per view, so a swap compares
+        /// by identity.
+        let blankInput = UIView()
         /// This view's token in `TerminalModeRegistry`.
         let registryToken = UUID()
         var isOwner: @MainActor () -> Bool = { true }
@@ -293,6 +335,26 @@ struct TerminalHostView: UIViewRepresentable {
 /// behaves as it always did.
 final class CofluxTerminalView: TerminalView {
     private let verticalOnly = VerticalPanDelegate()
+    /// Asked to take first responder before it was in a window: it takes it on arriving.
+    private var focusOnWindow = false
+
+    /// Takes first responder now, or as soon as the view is in a window.
+    func takeFocus() {
+        guard window != nil else {
+            focusOnWindow = true
+            return
+        }
+        focusOnWindow = false
+        if !isFirstResponder { _ = becomeFirstResponder() }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil, focusOnWindow {
+            focusOnWindow = false
+            _ = becomeFirstResponder()
+        }
+    }
 
     override func addGestureRecognizer(_ gestureRecognizer: UIGestureRecognizer) {
         if type(of: gestureRecognizer) == UIPanGestureRecognizer.self,
