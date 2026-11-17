@@ -62,17 +62,23 @@ struct WorkspaceDetailView: View {
     /// The widest side inset that can be the rail: it measures about 70–90 pt on the Duo, a
     /// sidebar 260 pt or more.
     static let widestRail: CGFloat = 120
-    /// How far the dock's letter layer runs past the page's sides, and the page's clip opens:
-    /// each side's inset only where it is the rail. The split view's detail column has the
-    /// sidebar's width as its leading inset; reaching into that hid the letter layer's left
-    /// keys behind the sidebar (seen on the Duo), so a side wider than `widestRail` is left
-    /// alone. Nothing without a rail.
+    /// How far the dock runs past the page's sides, and the page's clip opens: each side's inset
+    /// only where it is the rail. The split view's detail column has the sidebar's width as its
+    /// leading inset; reaching into that hid the dock's left keys behind the sidebar (seen on the
+    /// Duo), so a side wider than `widestRail` is left alone. Nothing without a rail.
     private var railReach: EdgeInsets {
         guard barsOnRail else { return EdgeInsets() }
         func rail(_ inset: CGFloat) -> CGFloat {
             inset <= Self.widestRail ? inset : 0
         }
         return EdgeInsets(top: 0, leading: rail(sideInsets.leading), bottom: 0, trailing: rail(sideInsets.trailing))
+    }
+    /// The sides the dock reaches under (`railReach`).
+    private var railEdges: Edge.Set {
+        var edges: Edge.Set = []
+        if railReach.leading > 0 { edges.insert(.leading) }
+        if railReach.trailing > 0 { edges.insert(.trailing) }
+        return edges
     }
     /// The page's size pinned while the compose layer is up (see `base`).
     @State private var frozenPageSize: CGSize?
@@ -335,7 +341,12 @@ struct WorkspaceDetailView: View {
             ZStack(alignment: .top) {
                 ZStack(alignment: .bottom) {
                     terminalColumn(reserveDock: true)
+                    // Beside a rail the dock's frame itself runs under it, across the window like
+                    // the system keyboard: laid out there, its keys are drawn and hit-tested in
+                    // the same place. (Pushing the keys past the dock with negative padding drew ⏎
+                    // under the rail while a tap there pressed →, seen on the Duo, 2026-11-17.)
                     dock
+                        .ignoresSafeArea(.container, edges: railEdges)
                 }
                 .padding(.top, barsOnRail ? Self.railTitleHeight : 0)
                 // With the bars on the rail the title row is the page's own: the name on the
@@ -699,7 +710,6 @@ struct WorkspaceDetailView: View {
             client: client,
             task: activeTask,
             bottomGap: barsOnRail ? TerminalInputArea.railBottomGap : 8,
-            railInsets: railReach,
             keypadReveal: keypadReveal,
             onKeypadHeight: { keypadHeight = $0 },
             onRestingHeight: { restingDockHeight = $0 },

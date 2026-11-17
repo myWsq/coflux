@@ -337,12 +337,6 @@ struct TerminalInputArea: View {
     let task: Coflux_V1_Task?
     /// Space below the keys: `railBottomGap` where the page runs to the screen's bottom edge.
     var bottomGap: CGFloat = 8
-    /// The rail beside the dock, as the page's leading and trailing safe-area insets where they
-    /// are the rail (zero elsewhere, and on a side that is a sidebar): both layers reach under
-    /// it, across the whole window, like the system keyboard. The host reads and filters them
-    /// (`railReach`) from the page, which reaches the window's edges; the dock itself sits inside
-    /// them and would read zero.
-    var railInsets = EdgeInsets()
     /// How far the letter layer is out: 0 (quick layer) … `letterLift` (letter layer).
     var keypadReveal: CGFloat = 0
     /// How much taller the letter layer is than the quick layer (`letterLift`).
@@ -415,14 +409,10 @@ struct TerminalInputArea: View {
         // bottom edge, so the taller letter layer comes out from the bottom up as it grows.
         .frame(height: Self.quickRowsHeight + Self.topPadding + bottomGap + max(0, keypadReveal), alignment: .bottom)
         // Clipped to the dock's height, so the letter layer shows only as far as the dock has
-        // grown; open sideways by the rail, so both layers can run under it.
-        .clipShape(SidewaysOpenRectangle(leading: railInsets.leading, trailing: railInsets.trailing))
-        // Under the rail too, behind both layers, so the cross-fade never shows through there.
-        .background {
-            Theme.terminal
-                .padding(.leading, -railInsets.leading)
-                .padding(.trailing, -railInsets.trailing)
-        }
+        // grown. Beside a rail the host lets the whole dock reach under it (`ignoresSafeArea`), so
+        // the keys are laid out, drawn and hit-tested across the full width alike.
+        .clipped()
+        .background(Theme.terminal)
         // From static row metrics, so it never feeds back (see `letterLift`).
         .onAppear { onKeypadHeight(lift) }
         // A drag the system cancelled never reaches onEnded: settle it here. After a normal end
@@ -443,16 +433,12 @@ struct TerminalInputArea: View {
         }
     }
 
-    /// The quick rows, measured: their height is the resting dock's. Beside a rail they span the
-    /// whole window like the letter layer, by running past the dock's sides (negative padding:
-    /// the dock's own size never changes, and the rows lay out across the width offered).
+    /// The quick rows, measured: their height is the resting dock's.
     private var quickLayer: some View {
         keyRows
             .padding(.horizontal, Self.sideInset)
             .padding(.top, Self.topPadding)
             .padding(.bottom, bottomGap)
-            .padding(.leading, -railInsets.leading)
-            .padding(.trailing, -railInsets.trailing)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onRestingHeight($0) }
             // One vertical drag over the whole layer — keys and gaps: up brings the letter layer
             // out. Simultaneous, so it never takes a key's tap away; per-key high-priority drags
@@ -466,8 +452,7 @@ struct TerminalInputArea: View {
     /// Lower-case letters and digits laid out like the iOS system keyboard, as one multi-touch
     /// surface (`FullKeyBlock`, letter layout) with 42 pt keys, wired to the active terminal;
     /// dimmed and inert while it does not run. Always mounted, so a swipe begun on it runs to
-    /// its end. Its own vertical swipe drives the dock like the quick layer's drag. Beside a
-    /// rail it spans the whole window by running past the dock's sides, like the quick layer.
+    /// its end. Its own vertical swipe drives the dock like the quick layer's drag.
     private var letterLayer: some View {
         FullKeyBlock(
             layout: .letters,
@@ -486,8 +471,6 @@ struct TerminalInputArea: View {
         .padding(.horizontal, Self.sideInset)
         .padding(.top, Self.topPadding)
         .padding(.bottom, bottomGap)
-        .padding(.leading, -railInsets.leading)
-        .padding(.trailing, -railInsets.trailing)
     }
 
     /// `progress` eased onto 0 … 1 between `from` and `to`: the layers' cross-fade.
