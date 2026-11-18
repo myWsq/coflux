@@ -84,6 +84,8 @@ struct WorkspaceDetailView: View {
     @State private var keyboardWasUp = false
     /// The list of every terminal, opened from the active avatar.
     @State private var showingTerminalList = false
+    /// Claude's command panel (plan 20261118-ios-claude-command-panel).
+    @State private var showingCommands = false
 
     private var activeTaskID: String? {
         get { navigation.activeTaskID(in: workspace.id) }
@@ -233,6 +235,8 @@ struct WorkspaceDetailView: View {
                     .padding(.bottom, keyboardTarget)
                 }
             }
+            .overlay { commandsOverlay }
+            .animation(.smooth(duration: 0.25), value: showingCommands)
             // 按钮几何真相源：蒙层就铺在这个框里，按钮由 DictationZone.Geometry 从框的尺寸推出，
             // 命中判定（全局坐标）与蒙层绘制（对齐自身）同源
             .onGeometryChange(for: CGRect.self) { proxy in
@@ -287,6 +291,7 @@ struct WorkspaceDetailView: View {
             // The tall layout's keyboard: its keys follow the active terminal; it comes up on
             // entering the tall layout, and the terminal stops making room for it on leaving.
             .onChange(of: activeTask, initial: true) { _, _ in refreshKeyboardPanel() }
+            .onChange(of: runsClaude) { _, _ in refreshKeyboardPanel() }
             .onChange(of: layout) { _, layout in
                 resetKeyboardInset()
                 refreshKeyboardPanel()
@@ -700,6 +705,8 @@ struct WorkspaceDetailView: View {
                 setComposing(true)
             },
             onDismiss: { TerminalKeyboardPanel.dismiss() },
+            commandsEnabled: runsClaude,
+            onCommands: { showingCommands = true },
             onDictatePrewarm: { prewarmDictation() },
             onDictateBegin: { beginDictation() },
             onDictateMove: { dictationZone = DictationZone.hit($0, in: dictationArea) },
@@ -785,7 +792,7 @@ struct WorkspaceDetailView: View {
     /// Something covers the tall layout's terminal and should take its keyboard away for a
     /// while: a sheet, or the floating sidebar.
     private var keyboardObscured: Bool {
-        secretSheet != nil || showingPhotoPicker || showingFilePicker || showingSpeechSettings
+        secretSheet != nil || showingPhotoPicker || showingFilePicker || showingSpeechSettings || showingCommands
             || (layout == .tall && navigation.overlayVisibility != .detailOnly)
     }
 
@@ -888,6 +895,7 @@ struct WorkspaceDetailView: View {
             ToolbarItem(placement: .bottomBar) { attachMenu }
                 .visibilityPriority(.low)
             ToolbarItem(placement: .bottomBar) { pasteButton }
+            ToolbarItem(placement: .bottomBar) { commandsButton }
         } else {
             // The tall layout's keyboard, which a tap on the terminal also brings up.
             if layout == .tall {
@@ -909,6 +917,56 @@ struct WorkspaceDetailView: View {
         } label: {
             Label("新建终端", systemImage: "plus")
         }
+    }
+
+    // MARK: - Claude's commands (plan 20261118-ios-claude-command-panel)
+
+    /// The active terminal is running and its agent is Claude: the command panel applies.
+    private var runsClaude: Bool {
+        guard keySender.sessionID != nil, let task = activeTask, let agent = client.agent(forTask: task) else {
+            return false
+        }
+        return DictationTranscript.agent(of: agent.agent) == .claude
+    }
+
+    /// 命令 at the rail's lower end, beside 附件 and 粘贴.
+    private var commandsButton: some View {
+        Button {
+            showingCommands = true
+        } label: {
+            Label("命令", systemImage: "slash.circle")
+        }
+        .disabled(!runsClaude)
+    }
+
+    /// The panel from the trailing edge over a dimmed page; a tap on the page closes it.
+    @ViewBuilder
+    private var commandsOverlay: some View {
+        if showingCommands {
+            GeometryReader { proxy in
+                ZStack(alignment: .trailing) {
+                    Color.black.opacity(0.35)
+                        .contentShape(Rectangle())
+                        .onTapGesture { showingCommands = false }
+                        .transition(.opacity)
+                    ClaudeCommandPanel(
+                        client: client,
+                        workspaceID: workspace.id,
+                        onPick: { pickCommand($0) },
+                        onClose: { showingCommands = false }
+                    )
+                    .frame(width: min(380, proxy.size.width * 0.85))
+                    .clipShape(UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 18))
+                    .transition(.move(edge: .trailing))
+                }
+            }
+        }
+    }
+
+    /// Types `/name ` into the terminal, without Enter: arguments follow, or ⏎.
+    private func pickCommand(_ command: ClaudeCommand) {
+        showingCommands = false
+        keySender.press("/" + command.name + " ")
     }
 
     private var attachMenu: some View {

@@ -11,8 +11,9 @@ import UIKit
 /// `ShellLayout.tall`, where the system presents it in the keyboard's place as the terminal's
 /// input view (`TerminalKeyboardPanel`); the other layouts keep `TerminalInputArea`.
 ///
-/// - The Claude row on top (SwiftUI keys): esc, ⇧⇥ 模式, ^C, 粘贴, 中文 (the compose layer) and
-///   收起, which puts the keyboard away. It is the same whatever the agent is doing (D9).
+/// - The Claude row on top (SwiftUI keys): esc, ⇧⇥ 模式, ^C, 命令 (Claude's command panel), 粘贴,
+///   中文 (the compose layer) and 收起, which puts the keyboard away. It is the same whatever the
+///   agent is doing (D9).
 /// - The five Mac rows below are one UIKit touch surface (`FullKeyBlockView`), so several fingers
 ///   can press at once (hold ctrl, tap c) and keys send on release.
 /// - Space types a space on a tap and talks on a hold.
@@ -23,6 +24,9 @@ struct FullTerminalKeyboard: View {
     let onCompose: () -> Void
     /// 收起: put the keyboard away.
     let onDismiss: () -> Void
+    /// 命令: Claude's command panel; enabled while the terminal runs Claude.
+    var commandsEnabled = false
+    var onCommands: () -> Void = {}
     /// Space held to talk; `onDictateMove` gets window coordinates.
     let onDictatePrewarm: () -> Void
     let onDictateBegin: () -> Void
@@ -71,8 +75,8 @@ struct FullTerminalKeyboard: View {
 
     // MARK: Claude row
 
-    /// esc (7) · ⇧⇥ 模式 (10) · ^C (7) · gap (11) · 粘贴 (7) · 中文 (9) · 收起 (7), on the block's
-    /// 58 columns. 收起 works whether or not the terminal runs.
+    /// esc (7) · ⇧⇥ 模式 (10) · ^C (7) · gap (4) · 命令 (7) · 粘贴 (7) · 中文 (9) · 收起 (7), on
+    /// the block's 58 columns. 收起 works whether or not the terminal runs.
     private var claudeRow: some View {
         let height = Self.keyHeight
         // The unit comes from the width offered, never from a measurement of the keys (the
@@ -96,8 +100,17 @@ struct FullTerminalKeyboard: View {
                         .accessibilityLabel("Control C")
                     }
                     Color.clear
-                        .frame(width: max(0, unit * 11))
+                        .frame(width: max(0, unit * 4))
                         .accessibilityHidden(true)
+                    slot(7, unit: unit) {
+                        Button(action: onCommands) {
+                            KeyCap(label: "/ 命令", height: height, functionSurface: true)
+                        }
+                        .buttonStyle(KeyPressStyle())
+                        .disabled(!commandsEnabled)
+                        .opacity(commandsEnabled ? 1 : FullKeyBlockView.inertAlpha)
+                        .accessibilityLabel("Claude 命令")
+                    }
                     slot(7, unit: unit) {
                         pasteKey(height: height)
                     }
