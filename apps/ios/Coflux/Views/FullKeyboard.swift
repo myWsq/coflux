@@ -11,12 +11,12 @@ import UIKit
 /// `ShellLayout.tall`, where the system presents it in the keyboard's place as the terminal's
 /// input view (`TerminalKeyboardPanel`); the other layouts keep `TerminalInputArea`.
 ///
-/// - The Claude row on top (SwiftUI keys): esc, ⇧⇥ 模式, ^C, 命令 (Claude's command panel), 粘贴,
-///   中文 (the compose layer) and 收起, which puts the keyboard away. It is the same whatever the
-///   agent is doing (D9).
+/// - The Claude row on top (SwiftUI keys): esc, ⇧⇥ 模式, ^C, 粘贴, 中文 (the compose layer) and
+///   收起, which puts the keyboard away. It is the same whatever the agent is doing (D9).
 /// - The five Mac rows below are one UIKit touch surface (`FullKeyBlockView`), so several fingers
 ///   can press at once (hold ctrl, tap c) and keys send on release.
-/// - Space types a space on a tap and talks on a hold.
+/// - Space types a space on a tap and talks on a hold. `/` held opens Claude's command panel
+///   while the terminal runs Claude.
 struct FullTerminalKeyboard: View {
     let client: CofluxClient
     let task: Coflux_V1_Task?
@@ -24,7 +24,7 @@ struct FullTerminalKeyboard: View {
     let onCompose: () -> Void
     /// 收起: put the keyboard away.
     let onDismiss: () -> Void
-    /// 命令: Claude's command panel; enabled while the terminal runs Claude.
+    /// `/` held: Claude's command panel, while the terminal runs Claude.
     var commandsEnabled = false
     var onCommands: () -> Void = {}
     /// Space held to talk; `onDictateMove` gets window coordinates.
@@ -62,7 +62,8 @@ struct FullTerminalKeyboard: View {
                 onDictateBegin: onDictateBegin,
                 onDictateMove: onDictateMove,
                 onDictateEnd: onDictateEnd,
-                onDictateAbort: onDictateAbort
+                onDictateAbort: onDictateAbort,
+                onSlashHold: commandsEnabled ? onCommands : nil
             )
             .frame(height: FullKeyBlockView.height(keyHeight: Self.keyHeight))
         }
@@ -75,8 +76,8 @@ struct FullTerminalKeyboard: View {
 
     // MARK: Claude row
 
-    /// esc (7) · ⇧⇥ 模式 (10) · ^C (7) · gap (4) · 命令 (7) · 粘贴 (7) · 中文 (9) · 收起 (7), on
-    /// the block's 58 columns. 收起 works whether or not the terminal runs.
+    /// esc (7) · ⇧⇥ 模式 (10) · ^C (7) · gap (11) · 粘贴 (7) · 中文 (9) · 收起 (7), on the block's
+    /// 58 columns. 收起 works whether or not the terminal runs.
     private var claudeRow: some View {
         let height = Self.keyHeight
         // The unit comes from the width offered, never from a measurement of the keys (the
@@ -100,17 +101,8 @@ struct FullTerminalKeyboard: View {
                         .accessibilityLabel("Control C")
                     }
                     Color.clear
-                        .frame(width: max(0, unit * 4))
+                        .frame(width: max(0, unit * 11))
                         .accessibilityHidden(true)
-                    slot(7, unit: unit) {
-                        Button(action: onCommands) {
-                            KeyCap(label: "/ 命令", height: height, functionSurface: true)
-                        }
-                        .buttonStyle(KeyPressStyle())
-                        .disabled(!commandsEnabled)
-                        .opacity(commandsEnabled ? 1 : FullKeyBlockView.inertAlpha)
-                        .accessibilityLabel("Claude 命令")
-                    }
                     slot(7, unit: unit) {
                         pasteKey(height: height)
                     }
@@ -172,6 +164,7 @@ private struct FullKeyBlock: UIViewRepresentable {
     let onDictateMove: (CGPoint) -> Void
     let onDictateEnd: () -> Void
     let onDictateAbort: () -> Void
+    let onSlashHold: (() -> Void)?
 
     func makeUIView(context: Context) -> FullKeyBlockView {
         FullKeyBlockView()
@@ -189,6 +182,7 @@ private struct FullKeyBlock: UIViewRepresentable {
         view.onDictateMove = onDictateMove
         view.onDictateEnd = onDictateEnd
         view.onDictateAbort = onDictateAbort
+        view.onSlashHold = onSlashHold
     }
 
     static func dismantleUIView(_ view: FullKeyBlockView, coordinator: ()) {
@@ -243,6 +237,7 @@ private struct FullKeyBlock: UIViewRepresentable {
 /// - Space (D6): a tap types a space; held for 0.33 s the microphone prewarms, held for 0.45 s
 ///   talking begins and the finger's window position streams to the dictation overlay. While
 ///   talking every other finger is ignored.
+/// - `/` (with `onSlashHold` set) held for 0.35 s calls it, and lifting types nothing.
 final class FullKeyBlockView: UIView {
     /// The grid's width in columns: a letter key takes 4.
     static let columns: CGFloat = 58
@@ -381,6 +376,11 @@ final class FullKeyBlockView: UIView {
     var onDictateMove: (CGPoint) -> Void = { _ in }
     var onDictateEnd: () -> Void = {}
     var onDictateAbort: () -> Void = {}
+    /// `/` held: Claude's command panel. Nil leaves `/` a plain key.
+    var onSlashHold: (() -> Void)?
+
+    /// The `/` key (shifted `?`).
+    private static let slashKey = FullKey.character(base: "/", shifted: "?")
 
     // MARK: State
 
@@ -524,7 +524,22 @@ final class FullKeyBlockView: UIView {
             scheduleTalk(entry)
         } else if key.repeats {
             scheduleRepeat(entry, key: key)
+        } else if key == Self.slashKey, onSlashHold != nil {
+            scheduleSlashHold(entry)
         }
+    }
+
+    /// `/` held for the hold delay: the finger is spent on Claude's command panel, and lifting it
+    /// types nothing.
+    private func scheduleSlashHold(_ entry: TrackedTouch) {
+        entry.timers.append(Task { [weak self, weak entry] in
+            try? await Task.sleep(for: RepeatKey.holdDelay)
+            guard !Task.isCancelled, let self, let entry, !entry.cancelled else { return }
+            entry.cancelled = true
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            self.refresh()
+            self.onSlashHold?()
+        })
     }
 
     private func end(_ entry: TrackedTouch) {

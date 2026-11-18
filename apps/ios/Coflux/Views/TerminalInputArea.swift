@@ -312,8 +312,46 @@ struct RepeatKey: View {
     }
 }
 
-// MARK: - The dock
+/// The dock's `/`: a tap types it; held for 0.35 s while the terminal runs Claude it opens
+/// Claude's command panel instead (plan 20261118-ios-claude-command-panel) and types nothing.
+/// Elsewhere a hold types `/` like a tap.
+struct SlashKey: View {
+    let sender: TerminalKeySender
+    let commandsEnabled: Bool
+    let onCommands: () -> Void
 
+    @State private var pressing = false
+
+    var body: some View {
+        KeyCap(label: "/")
+            .opacity(pressing ? 0.6 : 1)
+            .animation(.easeOut(duration: 0.08), value: pressing)
+            .onTapGesture { sender.press("/") }
+            .onLongPressGesture(minimumDuration: RepeatKey.holdDelay.seconds) {
+                if commandsEnabled {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    onCommands()
+                } else {
+                    sender.press("/")
+                }
+            } onPressingChanged: { pressing = $0 }
+            .accessibilityElement()
+            .accessibilityLabel("/")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { sender.press("/") }
+            .accessibilityAction(named: "Claude 命令") {
+                if commandsEnabled { onCommands() }
+            }
+    }
+}
+
+private extension Duration {
+    var seconds: Double {
+        Double(components.seconds) + Double(components.attoseconds) / 1e18
+    }
+}
+
+// MARK: - The dock
 /// The terminal page's dock: an optional secret-request bar over a fixed key row, pinned to the
 /// bottom of the content area. Typing lives on the 输入 toolbar item; talking on the row's
 /// microphone key (hold).
@@ -337,6 +375,9 @@ struct TerminalInputArea: View {
     let onOpenSecret: () -> Void
     /// The input key's tap: the compose layer with the system keyboard.
     let onCompose: () -> Void
+    /// `/` held: Claude's command panel, while the terminal runs Claude.
+    var commandsEnabled = false
+    var onCommands: () -> Void = {}
     /// The input key's hold to talk (see `HoldToTalk`).
     let onDictatePrewarm: () -> Void
     let onDictateBegin: () -> Void
@@ -428,7 +469,7 @@ struct TerminalInputArea: View {
                     terminalKeys {
                         TerminalKey(sender: sender, label: "^C", style: .destructive) { "\u{03}" }
                         TerminalKey(sender: sender, label: "^D") { "\u{04}" }
-                        TerminalKey(sender: sender, label: "/") { "/" }
+                        SlashKey(sender: sender, commandsEnabled: commandsEnabled, onCommands: onCommands)
                         RepeatKey(sender: sender, label: "←") { sender.arrowBytes("D") }
                         RepeatKey(sender: sender, label: "↓") { sender.arrowBytes("B") }
                         RepeatKey(sender: sender, label: "→") { sender.arrowBytes("C") }

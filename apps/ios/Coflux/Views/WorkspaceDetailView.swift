@@ -687,6 +687,8 @@ struct WorkspaceDetailView: View {
                 guard !dictationOverlayVisible else { return }
                 setComposing(true)
             },
+            commandsEnabled: runsClaude,
+            onCommands: { showingCommands = true },
             onDictatePrewarm: { prewarmDictation() },
             onDictateBegin: { beginDictation() },
             onDictateMove: { dictationZone = DictationZone.hit($0, in: dictationArea) },
@@ -895,7 +897,6 @@ struct WorkspaceDetailView: View {
             ToolbarItem(placement: .bottomBar) { attachMenu }
                 .visibilityPriority(.low)
             ToolbarItem(placement: .bottomBar) { pasteButton }
-            ToolbarItem(placement: .bottomBar) { commandsButton }
         } else {
             // The tall layout's keyboard, which a tap on the terminal also brings up.
             if layout == .tall {
@@ -929,17 +930,8 @@ struct WorkspaceDetailView: View {
         return DictationTranscript.agent(of: agent.agent) == .claude
     }
 
-    /// 命令 at the rail's lower end, beside 附件 and 粘贴.
-    private var commandsButton: some View {
-        Button {
-            showingCommands = true
-        } label: {
-            Label("命令", systemImage: "slash.circle")
-        }
-        .disabled(!runsClaude)
-    }
-
-    /// The panel from the trailing edge over a dimmed page; a tap on the page closes it.
+    /// The panel from the trailing edge over a dimmed page; a tap on the page closes it. Opened by
+    /// holding `/` (the dock's, or the tall keyboard's).
     @ViewBuilder
     private var commandsOverlay: some View {
         if showingCommands {
