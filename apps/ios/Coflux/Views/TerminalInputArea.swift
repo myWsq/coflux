@@ -315,6 +315,12 @@ struct RepeatKey: View {
 /// The dock's `/`: a tap types it; held for `holdDelay` while the terminal runs Claude it opens
 /// Claude's command panel instead (plan 20261118-ios-claude-command-panel) and types nothing.
 /// Elsewhere a hold types `/` like a tap.
+///
+/// Timed from touch-down by its own clock, like `RepeatKey` and the talk key: the cap dims at
+/// once and the panel opens the moment the hold is reached, with the finger still down. (Built
+/// on SwiftUI's tap plus long-press pair it waited on their arbitration and felt sluggish next
+/// to the talk key — seen on the Duo, 2026-11-18.) A finger that wanders more than 10 pt
+/// cancels it without typing.
 struct SlashKey: View {
     let sender: TerminalKeySender
     let commandsEnabled: Bool
@@ -323,22 +329,42 @@ struct SlashKey: View {
     /// Shorter than the repeat keys' 0.35 s, which felt too long here (owner, 2026-11-18). Also
     /// the tall keyboard's `/` (`FullKeyBlockView`).
     static let holdDelay: Duration = .milliseconds(250)
+    private static let slop: CGFloat = 10
 
-    @State private var pressing = false
+    private enum Phase { case idle, pressed, held, cancelled }
+
+    @GestureState private var touching = false
+    @State private var phase = Phase.idle
+    @State private var hold: Task<Void, Never>?
 
     var body: some View {
         KeyCap(label: "/")
-            .opacity(pressing ? 0.6 : 1)
-            .animation(.easeOut(duration: 0.08), value: pressing)
-            .onTapGesture { sender.press("/") }
-            .onLongPressGesture(minimumDuration: Self.holdDelay.seconds) {
-                if commandsEnabled {
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    onCommands()
-                } else {
-                    sender.press("/")
-                }
-            } onPressingChanged: { pressing = $0 }
+            .opacity(phase == .pressed || phase == .held ? 0.6 : 1)
+            .animation(.easeOut(duration: 0.08), value: phase)
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                    .updating($touching) { _, state, _ in state = true }
+                    .onChanged { value in
+                        switch phase {
+                        case .idle:
+                            begin()
+                        case .pressed:
+                            let moved = value.translation
+                            if hypot(moved.width, moved.height) > Self.slop { finish(.cancelled) }
+                        case .held, .cancelled:
+                            break
+                        }
+                    }
+                    .onEnded { _ in
+                        if phase == .pressed { sender.press("/") }
+                        finish(.idle)
+                    }
+            )
+            // The system took the touch: nothing is typed.
+            .onChange(of: touching) { _, touching in
+                if !touching { finish(.idle) }
+            }
+            .onDisappear { finish(.idle) }
             .accessibilityElement()
             .accessibilityLabel("/")
             .accessibilityAddTraits(.isButton)
@@ -347,15 +373,28 @@ struct SlashKey: View {
                 if commandsEnabled { onCommands() }
             }
     }
-}
 
-private extension Duration {
-    var seconds: Double {
-        Double(components.seconds) + Double(components.attoseconds) / 1e18
+    private func begin() {
+        phase = .pressed
+        guard commandsEnabled else { return }
+        hold = Task { @MainActor in
+            try? await Task.sleep(for: Self.holdDelay)
+            guard !Task.isCancelled, phase == .pressed else { return }
+            phase = .held
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            onCommands()
+        }
+    }
+
+    private func finish(_ next: Phase) {
+        hold?.cancel()
+        hold = nil
+        phase = next
     }
 }
 
 // MARK: - The dock
+
 /// The terminal page's dock: an optional secret-request bar over a fixed key row, pinned to the
 /// bottom of the content area. Typing lives on the 输入 toolbar item; talking on the row's
 /// microphone key (hold).

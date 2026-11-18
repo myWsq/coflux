@@ -236,7 +236,8 @@ struct WorkspaceDetailView: View {
                 }
             }
             .overlay { commandsOverlay }
-            .animation(.smooth(duration: 0.25), value: showingCommands)
+            // Quick, so the panel lands right after the hold's haptic.
+            .animation(.snappy(duration: 0.18), value: showingCommands)
             // 按钮几何真相源：蒙层就铺在这个框里，按钮由 DictationZone.Geometry 从框的尺寸推出，
             // 命中判定（全局坐标）与蒙层绘制（对齐自身）同源
             .onGeometryChange(for: CGRect.self) { proxy in
