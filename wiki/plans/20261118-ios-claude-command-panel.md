@@ -86,3 +86,8 @@ Row and strip styling within `Theme`; the panel's width (about 85 % of the page,
 
 - Product (owner, after trying the rail button): "还是在那个斜杠命令上做长按吧，感觉更好用一点".
 - **D7** The panel opens by holding `/` for 0.25 s (0.35 s, the repeat keys' delay, felt too long) — the dock's `/` (`SlashKey`) and the tall keyboard's `/` (`FullKeyBlockView.onSlashHold`) — while the terminal runs Claude; the hold types nothing. A tap types `/` as before; outside Claude a hold types `/` too. The rail's 命令 button and the Claude row's 命令 key are gone; the Claude row is back to esc · ⇧⇥ · ^C · gap · 粘贴 · 中文 · 收起.
+
+## Revision 2 — 常用 first, as Claude ranks its own menu (2026-11-18)
+
+- Product (owner): "获取到的顺序和 claude 给的默认顺序不一样，claude 会结合常用的，能不能做到".
+- **D8** Claude keeps `skillUsage` (`usageCount`, `lastUsedAt` per skill and plugin command, not built-ins) in `${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json`, which it ranks its `/` menu by. The probe script also prints that block only (`sed` from `  "skillUsage": {` to the next `  }`, ~8 KB of a ~260 KB file). A 常用 section of the 8 best scores sits above the letters, `★` at the top of the index strip; score = count × 0.5^(days since last use / 14). Built-ins picked in the panel are counted on the phone (UserDefaults) and scored the same way; Claude counts the rest itself once they run.
