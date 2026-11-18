@@ -478,7 +478,7 @@ struct TerminalInputArea: View {
     /// held, `/` opens Claude's command panel, and where it sat among ^C and ^D it was held by
     /// mistake):
     ///
-    ///     esc  tab  ⌨🎤  /   ↑  ⌫  ⏎
+    ///     esc  tab  🎤  /   ↑  ⌫  ⏎
     ///     ^C   ^D   ⇧⇥   ←   ↓  →  ⏎
     private var keyRows: some View {
         let height = Theme.Metrics.keyHeight
@@ -545,17 +545,7 @@ struct TerminalInputArea: View {
     /// the confirm state). A tap only answers with a light haptic: talking needs the hold.
     /// Tap: type (the compose layer with the system keyboard). Hold: talk.
     private func micKey(height: CGFloat) -> some View {
-        KeyCap(height: height)
-            .overlay {
-                // One column wide (about 50 pt on the outer display): the two marks close
-                // together, no divider.
-                HStack(spacing: 3) {
-                    Image(systemName: "keyboard")
-                    Image(systemName: "mic.fill")
-                }
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Theme.foreground)
-            }
+        KeyCap(systemImage: "mic.fill", height: height)
             .onTapGesture { onCompose() }
             .modifier(HoldToTalk(
                 onPrewarm: onDictatePrewarm,
