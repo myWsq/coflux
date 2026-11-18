@@ -91,3 +91,8 @@ Row and strip styling within `Theme`; the panel's width (about 85 % of the page,
 
 - Product (owner): "获取到的顺序和 claude 给的默认顺序不一样，claude 会结合常用的，能不能做到".
 - **D8** Claude keeps `skillUsage` (`usageCount`, `lastUsedAt` per skill and plugin command, not built-ins) in `${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json`, which it ranks its `/` menu by. The probe script also prints that block only (`sed` from `  "skillUsage": {` to the next `  }`, ~8 KB of a ~260 KB file). A 常用 section of the 8 best scores sits above the letters, `★` at the top of the index strip; score = count × 0.5^(days since last use / 14). Built-ins picked in the panel are counted on the phone (UserDefaults) and scored the same way; Claude counts the rest itself once they run.
+
+## Revision 3 — the dock's layout (2026-11-18)
+
+- Product (owner): holding `/` among ^C and ^D was set off by mistake; move `/` to the left of ↑ and make the input (⌨🎤) key one column like the others. The freed slot: **⇧⇥** (recommended, Claude's mode switch, which the dock lacked) / leave it empty / widen ^C ^D.
+- **D9** The dock is `esc tab ⌨🎤 / ↑ ⌫ ⏎` over `^C ^D ⇧⇥ ← ↓ → ⏎`, every key one of seven columns.

@@ -473,11 +473,13 @@ struct TerminalInputArea: View {
 
     // MARK: Key row
 
-    /// Two rows on seven equal columns, the microphone two columns wide beside ↑ and a tall ⏎
-    /// spanning both rows (user's layout, 2026-11-08):
+    /// Two rows on seven equal columns, every key one column and a tall ⏎ spanning both rows
+    /// (user's layout, 2026-11-08; `/` beside ↑ and the input key one column wide, 2026-11-18:
+    /// held, `/` opens Claude's command panel, and where it sat among ^C and ^D it was held by
+    /// mistake):
     ///
-    ///     esc  tab  [  🎤  ]  ↑  ⌫  ⏎
-    ///     ^C   ^D   /    ←    ↓  →  ⏎
+    ///     esc  tab  ⌨🎤  /   ↑  ⌫  ⏎
+    ///     ^C   ^D   ⇧⇥   ←   ↓  →  ⏎
     private var keyRows: some View {
         let height = Theme.Metrics.keyHeight
         let spacing: CGFloat = 7
@@ -491,7 +493,7 @@ struct TerminalInputArea: View {
         .frame(height: height * 2 + spacing)
     }
 
-    /// Seven columns of `column` each: ⏎ takes one, the microphone two.
+    /// Seven columns of `column` each, one per key.
     private func keyColumns(column: CGFloat, height: CGFloat, spacing: CGFloat) -> some View {
         HStack(spacing: spacing) {
             VStack(spacing: spacing) {
@@ -501,8 +503,9 @@ struct TerminalInputArea: View {
                         TerminalKey(sender: sender, label: "tab") { "\t" }
                     }
                     micKey(height: height)
-                        .frame(width: column * 2 + spacing)
+                        .frame(width: column)
                     terminalKeys {
+                        SlashKey(sender: sender, commandsEnabled: commandsEnabled, onCommands: onCommands)
                         RepeatKey(sender: sender, label: "↑") { sender.arrowBytes("A") }
                         RepeatKey(sender: sender, systemImage: "delete.left") { "\u{7f}" }
                             .accessibilityLabel("删除")
@@ -512,7 +515,8 @@ struct TerminalInputArea: View {
                     terminalKeys {
                         TerminalKey(sender: sender, label: "^C", style: .destructive) { "\u{03}" }
                         TerminalKey(sender: sender, label: "^D") { "\u{04}" }
-                        SlashKey(sender: sender, commandsEnabled: commandsEnabled, onCommands: onCommands)
+                        TerminalKey(sender: sender, label: "⇧⇥") { "\u{1b}[Z" }
+                            .accessibilityLabel("Shift Tab，切换模式")
                         RepeatKey(sender: sender, label: "←") { sender.arrowBytes("D") }
                         RepeatKey(sender: sender, label: "↓") { sender.arrowBytes("B") }
                         RepeatKey(sender: sender, label: "→") { sender.arrowBytes("C") }
@@ -543,14 +547,13 @@ struct TerminalInputArea: View {
     private func micKey(height: CGFloat) -> some View {
         KeyCap(height: height)
             .overlay {
-                HStack(spacing: 10) {
+                // One column wide (about 50 pt on the outer display): the two marks close
+                // together, no divider.
+                HStack(spacing: 3) {
                     Image(systemName: "keyboard")
-                    Rectangle()
-                        .fill(Theme.border)
-                        .frame(width: 1, height: 16)
                     Image(systemName: "mic.fill")
                 }
-                .font(Theme.Fonts.key)
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Theme.foreground)
             }
             .onTapGesture { onCompose() }
