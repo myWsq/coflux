@@ -203,6 +203,7 @@ struct WorkspaceDetailView: View {
         .sheet(isPresented: $showingSpeechSettings) {
             SpeechSettingsSheet(client: client)
         }
+        .sheet(isPresented: $showingCommands) { commandsSheet }
     }
 
     /// The page itself, immune to the system keyboard, with its sheets and lifecycle hooks.
@@ -235,9 +236,6 @@ struct WorkspaceDetailView: View {
                     .padding(.bottom, keyboardTarget)
                 }
             }
-            .overlay { commandsOverlay }
-            // Quick, so the panel lands right after the hold's haptic.
-            .animation(.snappy(duration: 0.18), value: showingCommands)
             // 按钮几何真相源：蒙层就铺在这个框里，按钮由 DictationZone.Geometry 从框的尺寸推出，
             // 命中判定（全局坐标）与蒙层绘制（对齐自身）同源
             .onGeometryChange(for: CGRect.self) { proxy in
@@ -931,38 +929,22 @@ struct WorkspaceDetailView: View {
         return DictationTranscript.agent(of: agent.agent) == .claude
     }
 
-    /// The panel from the trailing edge, over the page left as it is (no dimming: the owner found
-    /// it unneeded); a tap on the page beside it closes it. Opened by holding `/` (the dock's, or
-    /// the tall keyboard's).
-    @ViewBuilder
-    private var commandsOverlay: some View {
-        if showingCommands {
-            // A plain stack, so the panel stays inside the page's safe area beside the rail: in a
-            // GeometryReader it ran under the rail and lost its right side (seen on the Duo).
-            // With the bars on the rail nothing is drawn across the top or the bottom, so there it
-            // runs to the screen's edges. The tap that closes it is caught over the whole window,
-            // safe areas too: caught only beside the panel, a tap in the strips above, below or by
-            // the rail did nothing (seen on the Duo).
-            HStack(spacing: 0) {
-                Spacer(minLength: 0)
-                ClaudeCommandPanel(
-                    client: client,
-                    workspaceID: workspace.id,
-                    onPick: { pickCommand($0) },
-                    onClose: { showingCommands = false }
-                )
-                .frame(width: min(380, laidOutSize.width * 0.85))
-                .clipShape(UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 18))
-                .ignoresSafeArea(.container, edges: barsOnRail ? .vertical : [])
-            }
-            .background {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture { showingCommands = false }
-                    .ignoresSafeArea()
-            }
-            .transition(.move(edge: .trailing))
-        }
+    /// The panel as a system sheet: the system draws it above the rail, animates it, and closes it
+    /// on a swipe down or a tap outside. (Drawn by the page itself beside the rail, it slid under
+    /// the rail's glass and could not be closed from the rail's side — seen on the Duo.) Half
+    /// height first, with scrolling taking precedence over resizing so the list and the index
+    /// strip keep their drags. Opened by holding `/` (the dock's, or the tall keyboard's).
+    private var commandsSheet: some View {
+        ClaudeCommandPanel(
+            client: client,
+            workspaceID: workspace.id,
+            onPick: { pickCommand($0) },
+            onClose: { showingCommands = false }
+        )
+        .presentationDetents([.medium, .large])
+        .presentationContentInteraction(.scrolls)
+        .presentationDragIndicator(.visible)
+        .presentationBackground(Theme.surface)
     }
 
     /// Types `/name ` into the terminal, without Enter: arguments follow, or ⏎.

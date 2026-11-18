@@ -215,7 +215,7 @@ final class ClaudeCommandStore {
 
 // MARK: - The panel
 
-/// Claude's commands for a workspace as a side panel from the trailing edge: the most used ones on
+/// Claude's commands for a workspace, shown in a sheet: the most used ones on
 /// top (常用, like Claude's own `/` menu ranks them), then sections by first letter and, down the
 /// trailing edge, a ★ A–Z strip a finger taps or slides over to jump. A tap on a command hands it
 /// to `onPick`; nothing here is typed (the point is not to type).
