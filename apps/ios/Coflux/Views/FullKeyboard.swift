@@ -237,7 +237,7 @@ private struct FullKeyBlock: UIViewRepresentable {
 /// - Space (D6): a tap types a space; held for 0.33 s the microphone prewarms, held for 0.45 s
 ///   talking begins and the finger's window position streams to the dictation overlay. While
 ///   talking every other finger is ignored.
-/// - `/` (with `onSlashHold` set) held for 0.35 s calls it, and lifting types nothing.
+/// - `/` (with `onSlashHold` set) held for `SlashKey.holdDelay` calls it, and lifting types nothing.
 final class FullKeyBlockView: UIView {
     /// The grid's width in columns: a letter key takes 4.
     static let columns: CGFloat = 58
@@ -533,7 +533,7 @@ final class FullKeyBlockView: UIView {
     /// types nothing.
     private func scheduleSlashHold(_ entry: TrackedTouch) {
         entry.timers.append(Task { [weak self, weak entry] in
-            try? await Task.sleep(for: RepeatKey.holdDelay)
+            try? await Task.sleep(for: SlashKey.holdDelay)
             guard !Task.isCancelled, let self, let entry, !entry.cancelled else { return }
             entry.cancelled = true
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()

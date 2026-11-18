@@ -312,13 +312,17 @@ struct RepeatKey: View {
     }
 }
 
-/// The dock's `/`: a tap types it; held for 0.35 s while the terminal runs Claude it opens
+/// The dock's `/`: a tap types it; held for `holdDelay` while the terminal runs Claude it opens
 /// Claude's command panel instead (plan 20261118-ios-claude-command-panel) and types nothing.
 /// Elsewhere a hold types `/` like a tap.
 struct SlashKey: View {
     let sender: TerminalKeySender
     let commandsEnabled: Bool
     let onCommands: () -> Void
+
+    /// Shorter than the repeat keys' 0.35 s, which felt too long here (owner, 2026-11-18). Also
+    /// the tall keyboard's `/` (`FullKeyBlockView`).
+    static let holdDelay: Duration = .milliseconds(250)
 
     @State private var pressing = false
 
@@ -327,7 +331,7 @@ struct SlashKey: View {
             .opacity(pressing ? 0.6 : 1)
             .animation(.easeOut(duration: 0.08), value: pressing)
             .onTapGesture { sender.press("/") }
-            .onLongPressGesture(minimumDuration: RepeatKey.holdDelay.seconds) {
+            .onLongPressGesture(minimumDuration: Self.holdDelay.seconds) {
                 if commandsEnabled {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     onCommands()
