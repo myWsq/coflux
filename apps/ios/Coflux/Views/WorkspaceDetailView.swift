@@ -931,28 +931,31 @@ struct WorkspaceDetailView: View {
         return DictationTranscript.agent(of: agent.agent) == .claude
     }
 
-    /// The panel from the trailing edge over a dimmed page; a tap on the page closes it. Opened by
-    /// holding `/` (the dock's, or the tall keyboard's).
+    /// The panel from the trailing edge, over the page left as it is (no dimming: the owner found
+    /// it unneeded); a tap on the page beside it closes it. Opened by holding `/` (the dock's, or
+    /// the tall keyboard's).
     @ViewBuilder
     private var commandsOverlay: some View {
         if showingCommands {
-            GeometryReader { proxy in
-                ZStack(alignment: .trailing) {
-                    Color.black.opacity(0.35)
-                        .contentShape(Rectangle())
-                        .onTapGesture { showingCommands = false }
-                        .transition(.opacity)
-                    ClaudeCommandPanel(
-                        client: client,
-                        workspaceID: workspace.id,
-                        onPick: { pickCommand($0) },
-                        onClose: { showingCommands = false }
-                    )
-                    .frame(width: min(380, proxy.size.width * 0.85))
-                    .clipShape(UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 18))
-                    .transition(.move(edge: .trailing))
-                }
+            // A plain stack, so the panel stays inside the page's safe area beside the rail: in a
+            // GeometryReader it ran under the rail and lost its right side (seen on the Duo).
+            // With the bars on the rail nothing is drawn across the top or the bottom, so there it
+            // runs to the screen's edges.
+            HStack(spacing: 0) {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { showingCommands = false }
+                ClaudeCommandPanel(
+                    client: client,
+                    workspaceID: workspace.id,
+                    onPick: { pickCommand($0) },
+                    onClose: { showingCommands = false }
+                )
+                .frame(width: min(380, laidOutSize.width * 0.85))
+                .clipShape(UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 18))
+                .ignoresSafeArea(.container, edges: barsOnRail ? .vertical : [])
             }
+            .transition(.move(edge: .trailing))
         }
     }
 
