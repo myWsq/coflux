@@ -250,3 +250,15 @@ Run from `apps/ios` in this worktree. First copy (not symlink) `apps/ios/Framewo
 
 - iOS only. It ships with a later `ios-<N>` tag after the stack below it (`dev/20261116-ios-dock-letter-layer`, `dev/20261118-ios-claude-command-panel`) is merged.
 - No centre, protocol or desktop change.
+
+## Outcome
+
+- Status: COMPLETE — 2026-11-30 (Duo walkthrough pending the owner)
+- Mode: self
+- Commits: `dfdaf2fc..ebb66cd7`
+- Deviations:
+  - T1's device numbers were not captured. A probe build was installed, but the Duo dropped to `unavailable` (CoreDevice 4016) before the tall layout was opened, so the console never streamed. The fix shipped is the conversion D4 calls for: the keyboard's end frame goes from its screen's coordinate space into the focused terminal's window before it is compared with the page. If the owner still sees a covered strip, re-run the probe (print the raw and converted frames and `dictationBounds` in `keyboardChanged`).
+  - T7 uses the page's existing `atBottomByTask` to tell "scrolled back", not a new registry query.
+- Follow-ups:
+  - `Theme.Fonts.FullKeyboard.hint` (the space bar's old 按住说话 label font) is now unused. `Theme.swift` was out of scope.
+  - The commit `c5fa3c14` alone does not compile (it wires `onKeySent`, which `ebb66cd7` adds); the pair does.
