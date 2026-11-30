@@ -262,3 +262,40 @@ Run from `apps/ios` in this worktree. First copy (not symlink) `apps/ios/Framewo
 - Follow-ups:
   - `Theme.Fonts.FullKeyboard.hint` (the space bar's old 按住说话 label font) is now unused. `Theme.swift` was out of scope.
   - The commit `c5fa3c14` alone does not compile (it wires `onKeySent`, which `ebb66cd7` adds); the pair does.
+
+## Revision 1 (2026-11-30)
+
+The owner tried `ebb66cd7` on the Duo: the terminal flickered wildly once the keyboard was up, and its bottom was still covered. Milestone 1's mechanism (T2, T3) was replaced in `69f9000f`. Milestone 2 (the keys, the mic key) is unchanged.
+
+### Cause
+
+Read from a probe log taken on the Duo with Claude running (151 reports in about 30 s):
+
+- The keyboard's measurement was right all along. It ends at (0, 617, 669, 334) on screen, the page is (0, 82, 669, 835), window and screen coordinates coincide, and the overlap is 300. D4's suspicion of the coordinate spaces was wrong.
+- **The pushed terminal did not keep its size.** The push was `pager.offset(y: -push)`, and `pager` ends in `.ignoresSafeArea(.keyboard)`. Moved up into the keyboard's safe-area region, the pager was stretched by that modifier back down to the page's bottom, so the terminal's height was 835 + push. Every reported number fits it: at push 297 the view is 1132 pt, which is 70 rows of 16 pt and 12 left over, and the log says gap 12.0; at push 288 it says 3.0; while the keyboard slid up the gap grew smoothly from 14 to 300 with the offset in flight.
+- That one fact breaks D1 and gives both symptoms:
+  - *Covered strip.* The terminal went from 52 to 70 rows, the PTY was resized, and Claude repainted for 70 rows. The stretched view still ended at the page's bottom, so its last 300 pt, with Claude's input box, lay behind the keyboard.
+  - *Flicker.* The push was computed from the view's height, and the height depended on the push. The loop never came to rest (push 292.33 ↔ 292.67 without end in the log), and every step resized the terminal view. Half-empty screens between two chunks of a redraw added jumps of up to the whole overlap.
+- The row height was never the problem: `caretFrame.height` is SwiftTerm's cell height (16 pt here). The gaps looked unquantised because the view's height was not constant.
+- The strip in the build before this plan (ride, then pad the bottom) was not measured. It very likely has the same cause: a pager whose bottom edge lies on or inside the keyboard's region is stretched to the page's bottom whatever padding sits outside it.
+
+### Design
+
+- **D9 The lift lives in UIKit, under SwiftUI's layout.** `TerminalHostView` now makes a `TerminalLiftView`: a plain view that holds the terminal view, keeps it at its own size, places it `lift` points above itself and clips. SwiftUI lays out the lift view only, and nothing it lays out moves for the keyboard, so no safe-area rule can resize the terminal. Rejected: keeping the SwiftUI offset and removing or moving the pager's `.ignoresSafeArea(.keyboard)` — it depends on how SwiftUI resolves safe areas for moved views, which could not be checked without the device, and the scroll view and the hosted UIKit view read the same region.
+- **D10 Each terminal decides its own lift.** The page keeps one value, `keyboardCover` (the overlap plus the keyboard notification's duration and curve, with the existing holds for the compose layer and sheets), and gives it to every terminal view. A terminal the pager swipes to is already where its content needs it.
+- **D11 Whole rows from SwiftTerm's grid.** Row height is `getOptimalFrameSize().height / rows`. The lift is `clamp((lowest + 1) × rowHeight − (height − overlap), 0, overlap)`, where `lowest` is the lowest displayed row with a visible character, or the cursor's row if lower (D2, unchanged).
+- **D12 Up at once, down only after it holds.** This replaces D3's "a content change applies at once" for the downward direction.
+  - A keyboard move decides the lift afresh and animates it with `UIView.animate` on the notification's duration and curve, so it runs in the render server beside the keyboard's own slide.
+  - Content that reaches lower raises the lift at once, a row at a time, like a scroll. (Within half a second of a keyboard move it eases instead, since the keyboard may still be sliding.)
+  - Content that got shorter lowers it only when every look for 500 ms asked for less, and then once, to the most that was asked for in that time. A spinner's half-drawn frames are followed by full ones within 100 ms, so they never move anything; `clear` comes down after half a second.
+  - A terminal scrolled back into its history stays where it is.
+
+  Rejected: deciding once per raise and only ever going up — after `clear` or Claude's `/clear` the prompt would sit above the clipped top. Rejected: a lift that depends on the cursor's row alone — Claude's status line under its input box would stay covered, and the snapshot does not say whether the cursor is hidden. Not used: synchronized output (mode 2026) to skip half-drawn frames — SwiftTerm does not expose it on the view, and the 500 ms rule covers frames split across chunks as well.
+- **D13 No safe-area inset on a lifted terminal.** Lifted, the terminal view's top lies under the top bar; a scroll view answers that with a top content inset, which would move the rows back down inside it. The tall layout's terminal uses `contentInsetAdjustmentBehavior = .never`; the other layouts keep the default. Whether the old build suffered from this as well is not known.
+- The look at the screen happens only while the keyboard is up, at most once per run-loop turn.
+
+### Left for the walkthrough
+
+A temporary probe stays behind `#if DEBUG` in `TerminalLiftView.swift` (and one call in `TerminalHostView.sizeChanged`). It prints one line per lift change and per terminal resize, never per output. Read it with `xcrun devicectl device process launch --console --device 00008160-001230303A20000A --terminate-existing dev.coflux.Coflux 2>&1 | grep KBLIFT`. Expected with Claude running and the keyboard raised and lowered: `KBLIFT lift cover=300.0 lift=297.0 … terminal=(0.0, -297.0, 669.0, 835.0) rows=52 … inset=UIEdgeInsets(top: 0.0, …)`, then `cover=0.0 lift=0.0`, no `KBLIFT resize` line caused by the keyboard, and no `lift` lines while Claude only spins. Remove the probe after the walkthrough.
+
+Not verified on the device: that the lift's start is in step with the keyboard's slide (it starts from SwiftUI's update of the same run-loop turn), and the lift of a full-screen program whose cursor rests far above its last row (the top rows leave the view, as D1 accepted).
