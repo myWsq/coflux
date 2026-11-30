@@ -364,35 +364,17 @@ final class CofluxTerminalView: TerminalView {
     /// The terminal view that took first responder last: the one that puts the keyboard away.
     private(set) static weak var focused: CofluxTerminalView?
 
-    /// A tap while the tall layout's keyboard is away brings it up, and does nothing else: it
-    /// is not a click for a program that takes the mouse (Claude Code's full screen), which
-    /// SwiftTerm otherwise sends a first tap to, leaving the keyboard to a double tap. Every
-    /// tap of SwiftTerm's waits for this one to fail, which it does at once wherever it does not
-    /// apply: the keyboard is up, or the view has no keyboard of its own (the other layouts).
-    private lazy var keyboardTap = UITapGestureRecognizer(target: self, action: #selector(keyboardTapped))
+    /// Set only while `takeFocus` asks for first responder.
+    private var focusRequested = false
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        addGestureRecognizer(keyboardTap)
-    }
-
-    required init?(coder: NSCoder) {
-        super.init(coder: coder)
-        addGestureRecognizer(keyboardTap)
-    }
-
-    @objc private func keyboardTapped() {
-        _ = becomeFirstResponder()
-    }
-
-    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer === keyboardTap {
-            return !isFirstResponder && inputView is UIInputView
-        }
-        return super.gestureRecognizerShouldBegin(gestureRecognizer)
-    }
-
+    /// With the tall layout's keyboard as its input view (a `UIInputView`), the view takes first
+    /// responder only when asked (`takeFocus`: the 键盘 item, entering the layout, opening the
+    /// page). SwiftTerm takes it on a tap, a double tap or a long press, and taps meant for the
+    /// terminal kept bringing the keyboard up by accident (2026-11-30); a tap brought it up on
+    /// purpose before. The other layouts' blank input view keeps SwiftTerm's behaviour, for
+    /// selection and a hardware keyboard.
     override func becomeFirstResponder() -> Bool {
+        if inputView is UIInputView, !focusRequested, !isFirstResponder { return false }
         let became = super.becomeFirstResponder()
         if became { Self.focused = self }
         return became
@@ -405,21 +387,24 @@ final class CofluxTerminalView: TerminalView {
             return
         }
         focusOnWindow = false
-        if !isFirstResponder { _ = becomeFirstResponder() }
+        if !isFirstResponder { requestFocus() }
+    }
+
+    private func requestFocus() {
+        focusRequested = true
+        defer { focusRequested = false }
+        _ = becomeFirstResponder()
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil, focusOnWindow {
             focusOnWindow = false
-            _ = becomeFirstResponder()
+            requestFocus()
         }
     }
 
     override func addGestureRecognizer(_ gestureRecognizer: UIGestureRecognizer) {
-        if let tap = gestureRecognizer as? UITapGestureRecognizer, tap !== keyboardTap {
-            tap.require(toFail: keyboardTap)
-        }
         if type(of: gestureRecognizer) == UIPanGestureRecognizer.self,
            let pan = gestureRecognizer as? UIPanGestureRecognizer,
            pan.maximumNumberOfTouches == 1,

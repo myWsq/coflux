@@ -893,7 +893,8 @@ struct WorkspaceDetailView: View {
                 .visibilityPriority(.low)
             ToolbarItem(placement: .bottomBar) { pasteButton }
         } else {
-            // The tall layout's keyboard, which a tap on the terminal also brings up.
+            // The tall layout's keyboard: the one way to bring it back (a tap on the terminal
+            // does not, it kept doing so by accident).
             if layout == .tall {
                 ToolbarItem(placement: .topBarTrailing) { keyboardButton }
                     .visibilityPriority(.high)
