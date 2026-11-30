@@ -104,6 +104,11 @@ struct TerminalHostView: UIViewRepresentable {
     /// The keyboard the system presents while this view is first responder (the tall layout's
     /// `TerminalKeyboardPanel`); nil keeps the system keyboard away (plan 053).
     var keyboard: UIView?
+    /// The empty height under the terminal's lowest written row (or its cursor's row, if lower),
+    /// as displayed: the tall layout pushes the terminal up only as far as its keyboard would
+    /// cover that row. Reported at most once per run-loop turn, and only while set, so the
+    /// terminals the page does not need never copy their screen.
+    var onContentGapChanged: ((CGFloat) -> Void)?
 
     /// ANSI 16 色对齐 web xterm theme（terminal-pane.tsx:197-211）。web 未指定的
     /// bright 位沿用 normal 同色（brightBlack/brightWhite 例外），保持双端观感一致。
@@ -154,6 +159,7 @@ struct TerminalHostView: UIViewRepresentable {
         coordinator.taskID = taskID
         coordinator.isOwner = ownerCheck()
         coordinator.bind(sessionID: sessionID)
+        coordinator.onContentGapChanged = onContentGapChanged
         // The layout changed into or out of the tall one: swap the keyboard, at once if it shows.
         let input = keyboard ?? coordinator.blankInput
         if uiView.inputView !== input {
@@ -246,6 +252,7 @@ struct TerminalHostView: UIViewRepresentable {
                 // feed 后补刷离底态：新输出/replace 会改变 scrollback 与 yDisp，
                 // 而 scrolled 回调只保证用户拖动路径（plan 056 landmine）
                 self.reportScrollState()
+                self.scheduleContentGap()
             }
             let dims = terminalView.terminalDimensions
             client.startTask(taskID: taskID, cols: UInt32(dims.cols), rows: UInt32(dims.rows))
@@ -273,6 +280,7 @@ struct TerminalHostView: UIViewRepresentable {
             let cols = UInt32(newCols)
             let rows = UInt32(newRows)
             onSizeChanged?(cols, rows)
+            scheduleContentGap()
             guard let sessionID = boundSessionID, isOwner() else { return }
             // 尾沿去抖：布局连续变化（窗口缩放、折叠姿态切换、状态横幅出现）只把最终
             // 尺寸发给 daemon，避免 SIGWINCH 风暴让远端 TUI 重画闪动（plan 053）
@@ -294,10 +302,56 @@ struct TerminalHostView: UIViewRepresentable {
             onAtBottomChanged?(atBottom)
         }
 
+        // MARK: - Content gap
+
+        var onContentGapChanged: ((CGFloat) -> Void)? {
+            didSet {
+                guard (onContentGapChanged == nil) != (oldValue == nil) else { return }
+                // Asked again (this terminal became the active one): report afresh.
+                lastContentGap = nil
+                scheduleContentGap()
+            }
+        }
+        private var lastContentGap: CGFloat?
+        private var contentGapScheduled = false
+
+        /// Coalesces a burst of output into one look at the screen, after the run-loop turn
+        /// that fed it — and outside SwiftTerm's lock, which the snapshot takes.
+        func scheduleContentGap() {
+            guard onContentGapChanged != nil, !contentGapScheduled else { return }
+            contentGapScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.contentGapScheduled = false
+                self.reportContentGap()
+            }
+        }
+
+        private func reportContentGap() {
+            guard let report = onContentGapChanged, let view = terminalView,
+                  let snapshot = view.terminalContentSnapshot(region: .viewport),
+                  !snapshot.rows.isEmpty else { return }
+            // The lowest displayed row with anything visible on it; spaces and unwritten cells
+            // do not count.
+            var lowest = snapshot.rows.lastIndex { row in
+                row.cells.contains { cell in cell.text.contains { !$0.isWhitespace && $0 != "\u{0}" } }
+            } ?? -1
+            let cursor = snapshot.cursorRow - snapshot.capturedRange.lowerBound
+            if snapshot.rows.indices.contains(cursor) { lowest = max(lowest, cursor) }
+            // The caret is one cell; before it exists, the rows share the height evenly.
+            let caret = view.caretFrame.height
+            let rowHeight = caret > 0 ? caret : view.bounds.height / CGFloat(snapshot.rows.count)
+            let gap = max(0, view.bounds.height - CGFloat(lowest + 1) * rowHeight)
+            guard gap != lastContentGap else { return }
+            lastContentGap = gap
+            report(gap)
+        }
+
         func setTerminalTitle(source: TerminalView, title: String) {}
         func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
         func scrolled(source: TerminalView, position: Double) {
             reportScrollState()
+            scheduleContentGap()
         }
         func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {
             if let url = URL(string: request.link), url.scheme == "https" || url.scheme == "http" {

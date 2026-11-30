@@ -68,17 +68,16 @@ struct WorkspaceDetailView: View {
     @State private var showingSpeechSettings = false
     /// The tall layout's keyboard, which the system presents as the terminal's input view.
     @State private var keyboardPanel = TerminalKeyboardPanel()
-    /// How far the keyboard reaches up into the page (tall layout): the terminal ends above it.
-    /// Held while the compose layer or a sheet is up, so their keyboards never resize it.
-    @State private var keyboardInset: CGFloat = 0
-    /// How far the terminal is pushed up on top of `keyboardInset` while it rides with the
-    /// keyboard: the terminal's bottom edge follows the keyboard's top edge by moving, and its
-    /// size changes once, at rest (see `keyboardChanged`).
-    @State private var keyboardLift: CGFloat = 0
-    /// Where the keyboard is going: how far it will reach into the page once it settles.
+    /// How far the tall layout's keyboard reaches up over the page, once it settles. Held while
+    /// the compose layer or a sheet is up: their keyboards are not this one.
     @State private var keyboardTarget: CGFloat = 0
-    /// Bumped by every keyboard move, so a move that was overtaken does not settle.
-    @State private var keyboardMove = 0
+    /// How far the terminal is pushed up (tall layout): only as far as the keyboard would cover
+    /// its lowest written row, never further than the keyboard reaches (`pushTarget`).
+    /// The terminal keeps its size: the keyboard never resizes the PTY.
+    @State private var keyboardPush: CGFloat = 0
+    /// Each terminal's empty height under its lowest written row (`TerminalHostView`), reported
+    /// for the active one while in the tall layout.
+    @State private var contentGapByTask: [String: CGFloat] = [:]
     /// The tall layout's keyboard was up when the compose layer or a sheet came up: it comes
     /// back when they go.
     @State private var keyboardWasUp = false
@@ -344,7 +343,8 @@ struct WorkspaceDetailView: View {
             emptyState
         } else if layout == .tall {
             // The keyboard is the terminal's input view: the system brings it up and takes it
-            // away, and the terminal ends above it (`keyboardInset`).
+            // away, and the terminal is pushed up only as far as its content needs
+            // (`keyboardPush`).
             terminalColumn()
         } else {
             ZStack(alignment: .top) {
@@ -568,11 +568,14 @@ struct WorkspaceDetailView: View {
         return clash ? taskTitle(task) : name
     }
 
-    /// Status strip + the pager. The terminal ends above the dock; in the tall layout above the
-    /// keyboard, riding with it while it moves, and the secret-request bar floats over its bottom
-    /// rows here.
+    /// Status strip + the pager. The terminal ends above the dock. In the tall layout it fills the
+    /// page whatever the keyboard does and is only pushed up, as far as its content needs
+    /// (`keyboardPush`), clipped under the top bar; the secret-request bar floats over its bottom
+    /// rows here, above the keyboard.
     private func terminalColumn() -> some View {
         pager
+            .offset(y: layout == .tall ? -keyboardPush : 0)
+            .clipped()
             // Floating over the terminal's bottom rows, never below them: a banner that comes and
             // goes (another device takes over, the session exits) must not resize the terminal.
             // It sits at the bottom, under the scroll-to-bottom button, to leave the top-right
@@ -590,6 +593,8 @@ struct WorkspaceDetailView: View {
                     }
                 }
                 .animation(.smooth(duration: 0.2), value: pendingSecretName)
+                // Above the tall layout's keyboard, wherever the terminal is pushed.
+                .padding(.bottom, layout == .tall ? keyboardTarget : 0)
             }
             .overlay(alignment: .topTrailing) {
                 ZStack(alignment: .topTrailing) {
@@ -613,9 +618,7 @@ struct WorkspaceDetailView: View {
                     .padding(.trailing, 10)
                 }
             }
-            .padding(.bottom, layout == .tall ? keyboardInset : restingDockHeight)
-        // Pushed up by the tall layout's keyboard while it moves.
-        .offset(y: layout == .tall ? -keyboardLift : 0)
+            .padding(.bottom, layout == .tall ? 0 : restingDockHeight)
     }
 
     private var pendingSecretName: String? {
@@ -708,6 +711,11 @@ struct WorkspaceDetailView: View {
             onDismiss: { TerminalKeyboardPanel.dismiss() },
             commandsEnabled: runsClaude,
             onCommands: { showingCommands = true },
+            // The keys skip SwiftTerm's own send, which would bring the cursor into view.
+            onKeySent: {
+                guard let id = activeTaskID, atBottomByTask[id] == false else { return }
+                TerminalModeRegistry.shared.scrollToBottom(taskID: id)
+            },
             onDictatePrewarm: { prewarmDictation() },
             onDictateBegin: { beginDictation() },
             onDictateMove: { dictationZone = DictationZone.hit($0, in: dictationArea) },
@@ -733,55 +741,63 @@ struct WorkspaceDetailView: View {
         keyboardPanel.show(fullKeyboard)
     }
 
-    /// The keyboard moved: in the tall layout the terminal ends above it. Held while the compose
-    /// layer or a sheet is up — their keyboards are not this one, and the terminal behind them
-    /// keeps its size. The page's frame is in window coordinates, the keyboard's in the screen's:
-    /// the same for the full-screen window the tall layout needs.
+    /// The keyboard moved: in the tall layout the terminal is pushed up with it, on the keyboard's
+    /// own curve, as far as its content needs. Held while the compose layer or a sheet is up —
+    /// their keyboards are not this one.
     ///
-    /// The terminal rides with the keyboard on the keyboard's own curve and is resized once, at
-    /// rest, so its bottom rows stay on the keyboard's edge the whole way: coming up it is pushed
-    /// up first and shortened when the keyboard has arrived; going down it is lengthened first,
-    /// pushed up by as much so nothing moves, then comes down with the keyboard. (Resizing it at
-    /// once left it standing while the keyboard slid in, and jumping before the keyboard slid
-    /// out — seen on the Duo, 2026-11-18.)
+    /// The terminal never changes size for the keyboard. It used to ride up and then shrink once
+    /// at rest, and every raise or lower cost a PTY resize that made Claude repaint the whole
+    /// screen a beat after the keyboard stopped (2026-11-30).
     private func keyboardChanged(_ note: Notification, hiding: Bool = false) {
         guard layout == .tall, !composing, !keyboardObscured else { return }
         let end = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect) ?? .zero
-        let target = hiding ? 0 : max(0, dictationBounds.maxY - end.minY)
+        let target = hiding ? 0 : max(0, dictationBounds.maxY - keyboardFrameInWindow(end, note: note).minY)
         guard target != keyboardTarget else { return }
-        keyboardTarget = target
-        keyboardMove += 1
-        let move = keyboardMove
-        var still = Transaction()
-        still.disablesAnimations = true
-        if target >= keyboardInset {
-            withAnimation(Self.keyboardCurve) {
-                keyboardLift = target - keyboardInset
-            } completion: {
-                guard move == keyboardMove else { return }
-                withTransaction(still) {
-                    keyboardInset = target
-                    keyboardLift = 0
-                }
-            }
-        } else {
-            withTransaction(still) {
-                keyboardLift += keyboardInset - target
-                keyboardInset = target
-            }
-            withAnimation(Self.keyboardCurve) { keyboardLift = 0 }
+        let push = pushTarget(overlap: target)
+        withAnimation(Self.keyboardCurve) {
+            keyboardTarget = target
+            keyboardPush = push
         }
+    }
+
+    /// The keyboard's frame in the page's window: the notification reports it in its screen's
+    /// coordinate space, the page measures itself in its window's.
+    private func keyboardFrameInWindow(_ frame: CGRect, note: Notification) -> CGRect {
+        guard let screen = note.object as? UIScreen,
+              let window = CofluxTerminalView.focused?.window else { return frame }
+        return window.convert(frame, from: screen.coordinateSpace)
     }
 
     /// The system keyboard's slide, closely enough to move with it.
     private static let keyboardCurve = Animation.interpolatingSpring(mass: 3, stiffness: 1000, damping: 500)
 
+    /// How far the terminal must be pushed up: until the keyboard no longer covers its lowest
+    /// written row (or its cursor's row), and never further than the keyboard reaches. Pushing
+    /// by the whole keyboard threw an almost empty terminal's text off the top (2026-11-30). A
+    /// terminal that has not reported yet is pushed all the way, so its input line is never
+    /// covered.
+    private func pushTarget(overlap: CGFloat, gap: CGFloat? = nil) -> CGFloat {
+        guard layout == .tall else { return 0 }
+        let gap = gap ?? activeTaskID.flatMap { contentGapByTask[$0] } ?? 0
+        return min(overlap, max(0, overlap - gap))
+    }
+
+    /// The active terminal's content moved (output, a scroll, another terminal): the push
+    /// follows at once, as a scroll would, without the keyboard's curve.
+    private func contentGapChanged(_ gap: CGFloat, taskID: String) {
+        contentGapByTask[taskID] = gap
+        guard taskID == activeTaskID else { return }
+        let push = pushTarget(overlap: keyboardTarget, gap: gap)
+        guard push != keyboardPush else { return }
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) { keyboardPush = push }
+    }
+
     /// Puts the terminal back to the bottom at once: on leaving the tall layout.
     private func resetKeyboardInset() {
-        keyboardMove += 1
         keyboardTarget = 0
-        keyboardInset = 0
-        keyboardLift = 0
+        keyboardPush = 0
     }
 
     /// The active terminal takes first responder, so the system brings the keyboard up.
@@ -1060,7 +1076,9 @@ struct WorkspaceDetailView: View {
                     termRows = rows
                 },
                 onAtBottomChanged: { atBottomByTask[task.id] = $0 },
-                keyboard: layout == .tall ? keyboardPanel.inputView : nil
+                keyboard: layout == .tall ? keyboardPanel.inputView : nil,
+                onContentGapChanged: layout == .tall && task.id == activeTaskID
+                    ? { contentGapChanged($0, taskID: task.id) } : nil
             )
             // Pinned while the compose layer is up: whatever the page does under the keyboard,
             // the terminal keeps its size, so it never reflows for typing.
