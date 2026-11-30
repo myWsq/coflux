@@ -104,11 +104,9 @@ struct TerminalHostView: UIViewRepresentable {
     /// The keyboard the system presents while this view is first responder (the tall layout's
     /// `TerminalKeyboardPanel`); nil keeps the system keyboard away (plan 053).
     var keyboard: UIView?
-    /// The empty height under the terminal's lowest written row (or its cursor's row, if lower),
-    /// as displayed: the tall layout pushes the terminal up only as far as its keyboard would
-    /// cover that row. Reported at most once per run-loop turn, and only while set, so the
-    /// terminals the page does not need never copy their screen.
-    var onContentGapChanged: ((CGFloat) -> Void)?
+    /// How the tall layout's keyboard lies over this terminal: the view lifts itself clear of
+    /// it, as far as its content needs and without changing size (`TerminalLiftView`).
+    var keyboardCover = TerminalKeyboardCover.none
 
     /// ANSI 16 色对齐 web xterm theme（terminal-pane.tsx:197-211）。web 未指定的
     /// bright 位沿用 normal 同色（brightBlack/brightWhite 例外），保持双端观感一致。
@@ -123,7 +121,7 @@ struct TerminalHostView: UIViewRepresentable {
         )
     }
 
-    func makeUIView(context: Context) -> TerminalView {
+    func makeUIView(context: Context) -> TerminalLiftView {
         let view = CofluxTerminalView(frame: .zero)
         // 纯显示化（plan 053）：inputView 置空视图挡系统键盘（点按不再弹）、
         // 置 nil 去内置快捷条；保留 firstResponder → 长按选择/拷贝、外接硬件
@@ -149,23 +147,33 @@ struct TerminalHostView: UIViewRepresentable {
         view.caretColor = Theme.terminalForegroundUIColor
         view.installColors(Self.webAnsiPalette)
         view.setCursorStyle(.blinkBar)
+        let lift = TerminalLiftView(terminal: view)
+        lift.backgroundColor = Theme.terminalUIColor
         context.coordinator.terminalView = view
+        context.coordinator.liftView = lift
         context.coordinator.isOwner = ownerCheck()
-        return view
+        return lift
     }
 
-    func updateUIView(_ uiView: TerminalView, context: Context) {
+    func updateUIView(_ liftView: TerminalLiftView, context: Context) {
+        let uiView = liftView.terminal
         let coordinator = context.coordinator
         coordinator.taskID = taskID
         coordinator.isOwner = ownerCheck()
         coordinator.bind(sessionID: sessionID)
-        coordinator.onContentGapChanged = onContentGapChanged
         // The layout changed into or out of the tall one: swap the keyboard, at once if it shows.
         let input = keyboard ?? coordinator.blankInput
         if uiView.inputView !== input {
             uiView.inputView = input
             if uiView.isFirstResponder { uiView.reloadInputViews() }
         }
+        // Lifted for the keyboard, the terminal's top goes under the top bar, which UIKit would
+        // answer with a top content inset: the rows would slide back down inside the view. The
+        // tall layout's terminal lies inside the safe area at rest, so nothing changes there;
+        // the other layouts keep the default.
+        let insets: UIScrollView.ContentInsetAdjustmentBehavior = keyboard == nil ? .automatic : .never
+        if uiView.contentInsetAdjustmentBehavior != insets { uiView.contentInsetAdjustmentBehavior = insets }
+        liftView.setCover(keyboardCover)
         guard coordinator.isOwner() else { return }
         TerminalModeRegistry.shared.register(
             taskID: taskID,
@@ -182,7 +190,7 @@ struct TerminalHostView: UIViewRepresentable {
                 uiView.scroll(toPosition: 1.0)
             },
             focus: { [weak uiView] in
-                (uiView as? CofluxTerminalView)?.takeFocus()
+                uiView?.takeFocus()
             }
         )
     }
@@ -194,7 +202,7 @@ struct TerminalHostView: UIViewRepresentable {
         return { [weak ownership] in ownership?.isOwned(taskID, by: scene) ?? true }
     }
 
-    static func dismantleUIView(_ uiView: TerminalView, coordinator: Coordinator) {
+    static func dismantleUIView(_ uiView: TerminalLiftView, coordinator: Coordinator) {
         coordinator.release()
     }
 
@@ -215,6 +223,9 @@ struct TerminalHostView: UIViewRepresentable {
         private let onAtBottomChanged: ((Bool) -> Void)?
         private var lastAtBottom: Bool?
         weak var terminalView: TerminalView?
+        /// The view that lifts the terminal clear of the tall layout's keyboard: told whenever
+        /// what the terminal shows may have changed.
+        weak var liftView: TerminalLiftView?
         /// The input view that keeps the system keyboard away; one per view, so a swap compares
         /// by identity.
         let blankInput = UIView()
@@ -252,7 +263,7 @@ struct TerminalHostView: UIViewRepresentable {
                 // feed 后补刷离底态：新输出/replace 会改变 scrollback 与 yDisp，
                 // 而 scrolled 回调只保证用户拖动路径（plan 056 landmine）
                 self.reportScrollState()
-                self.scheduleContentGap()
+                self.liftView?.contentChanged()
             }
             let dims = terminalView.terminalDimensions
             client.startTask(taskID: taskID, cols: UInt32(dims.cols), rows: UInt32(dims.rows))
@@ -280,7 +291,11 @@ struct TerminalHostView: UIViewRepresentable {
             let cols = UInt32(newCols)
             let rows = UInt32(newRows)
             onSizeChanged?(cols, rows)
-            scheduleContentGap()
+            liftView?.contentChanged()
+            #if DEBUG
+            // TEMPORARY PROBE, see `TerminalLiftView.probe`: the keyboard must never land here.
+            liftView?.probe("resize \(newCols)x\(newRows)")
+            #endif
             guard let sessionID = boundSessionID, isOwner() else { return }
             // 尾沿去抖：布局连续变化（窗口缩放、折叠姿态切换、状态横幅出现）只把最终
             // 尺寸发给 daemon，避免 SIGWINCH 风暴让远端 TUI 重画闪动（plan 053）
@@ -302,56 +317,11 @@ struct TerminalHostView: UIViewRepresentable {
             onAtBottomChanged?(atBottom)
         }
 
-        // MARK: - Content gap
-
-        var onContentGapChanged: ((CGFloat) -> Void)? {
-            didSet {
-                guard (onContentGapChanged == nil) != (oldValue == nil) else { return }
-                // Asked again (this terminal became the active one): report afresh.
-                lastContentGap = nil
-                scheduleContentGap()
-            }
-        }
-        private var lastContentGap: CGFloat?
-        private var contentGapScheduled = false
-
-        /// Coalesces a burst of output into one look at the screen, after the run-loop turn
-        /// that fed it — and outside SwiftTerm's lock, which the snapshot takes.
-        func scheduleContentGap() {
-            guard onContentGapChanged != nil, !contentGapScheduled else { return }
-            contentGapScheduled = true
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.contentGapScheduled = false
-                self.reportContentGap()
-            }
-        }
-
-        private func reportContentGap() {
-            guard let report = onContentGapChanged, let view = terminalView,
-                  let snapshot = view.terminalContentSnapshot(region: .viewport),
-                  !snapshot.rows.isEmpty else { return }
-            // The lowest displayed row with anything visible on it; spaces and unwritten cells
-            // do not count.
-            var lowest = snapshot.rows.lastIndex { row in
-                row.cells.contains { cell in cell.text.contains { !$0.isWhitespace && $0 != "\u{0}" } }
-            } ?? -1
-            let cursor = snapshot.cursorRow - snapshot.capturedRange.lowerBound
-            if snapshot.rows.indices.contains(cursor) { lowest = max(lowest, cursor) }
-            // The caret is one cell; before it exists, the rows share the height evenly.
-            let caret = view.caretFrame.height
-            let rowHeight = caret > 0 ? caret : view.bounds.height / CGFloat(snapshot.rows.count)
-            let gap = max(0, view.bounds.height - CGFloat(lowest + 1) * rowHeight)
-            guard gap != lastContentGap else { return }
-            lastContentGap = gap
-            report(gap)
-        }
-
         func setTerminalTitle(source: TerminalView, title: String) {}
         func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
         func scrolled(source: TerminalView, position: Double) {
             reportScrollState()
-            scheduleContentGap()
+            liftView?.contentChanged()
         }
         func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {
             if let url = URL(string: request.link), url.scheme == "https" || url.scheme == "http" {
