@@ -96,3 +96,7 @@ Row and strip styling within `Theme`; the panel's width (about 85 % of the page,
 
 - Product (owner): holding `/` among ^C and ^D was set off by mistake; move `/` to the left of ↑ and make the input (⌨🎤) key one column like the others. The freed slot: **⇧⇥** (recommended, Claude's mode switch, which the dock lacked) / leave it empty / widen ^C ^D.
 - **D9** The dock is `esc tab ⌨🎤 / ↑ ⌫ ⏎` over `^C ^D ⇧⇥ ← ↓ → ⏎`, every key one of seven columns.
+
+## Outcome
+
+- Status: COMPLETE — accepted by the owner on the Duo; merged into main on 2026-12-13 with the tall-keyboard stack (PR #156).

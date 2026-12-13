@@ -253,7 +253,7 @@ Run from `apps/ios` in this worktree. First copy (not symlink) `apps/ios/Framewo
 
 ## Outcome
 
-- Status: COMPLETE — 2026-11-30 (Duo walkthrough pending the owner)
+- Status: COMPLETE — 2026-11-30; accepted by the owner after the Duo walkthrough and merged into main on 2026-12-13 (PR #156)
 - Mode: self
 - Commits: `dfdaf2fc..ebb66cd7`
 - Deviations:

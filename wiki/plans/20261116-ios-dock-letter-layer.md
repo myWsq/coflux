@@ -212,7 +212,7 @@ Out of scope:
 
 ## Outcome
 
-- Status: APPROVE — 2026-11-17
+- Status: APPROVE — 2026-11-17; merged into main on 2026-12-13 with the stack above it (PR #156, superseding #151)
 - Mode: subagent(opus), one package (two serial milestones), no revision rounds
 - Commits: `122ebb29..37011c3f`
 - Deviations: the letter layer still swipes while the terminal is not running (its keys are dimmed and send nothing) — accepted, otherwise the dock could be stuck on the letter layer until the terminal runs; a few comments outside the listed anchors reworded to drop "extra keys" / short-window wording.
