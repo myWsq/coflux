@@ -8,42 +8,42 @@ import UIKit
 /// The tall layout's full-size terminal keyboard (mockup
 /// `wiki/plans/20261110-ios-inner-tall-keyboard-mockup.html`): a Mac layout whose keys send bytes
 /// straight to the active terminal, with no input method in between. It replaces the dock in
-/// `ShellLayout.tall`; the other layouts keep `TerminalInputArea`.
+/// `ShellLayout.tall`, where the system presents it in the keyboard's place as the terminal's
+/// input view (`TerminalKeyboardPanel`); the other layouts keep `TerminalInputArea`.
 ///
-/// - The Claude row on top (SwiftUI keys): esc, ⇧⇥ 模式, ^C, 粘贴 and 中文 (the compose layer).
-///   It is the same whatever the agent is doing (D9).
+/// - The Claude row on top (SwiftUI keys): esc, ⇧⇥ 模式, ^C, the microphone (hold to talk), 粘贴,
+///   中文 (the compose layer) and 收起, which puts the keyboard away. It is the same whatever the
+///   agent is doing (D9).
 /// - The five Mac rows below are one UIKit touch surface (`FullKeyBlockView`), so several fingers
-///   can press at once (hold ctrl, tap c) and keys send on release.
-/// - Space types a space on a tap and talks on a hold.
-/// - The secret-request bar floats above the keyboard's top edge, outside its measured height.
+///   can press at once (hold ctrl, tap c) and keys send the moment a finger lands.
+/// - `/` held opens Claude's command panel while the terminal runs Claude.
 struct FullTerminalKeyboard: View {
     let client: CofluxClient
     let task: Coflux_V1_Task?
-    /// Every row's height: `flatKeyHeight`, or the share of the region below the fold.
-    var keyHeight: CGFloat = Self.flatKeyHeight
-    /// The keyboard's measured height (the secret bar left out).
-    let onHeight: (CGFloat) -> Void
-    /// Open the secret request sheet of the active terminal.
-    let onOpenSecret: () -> Void
     /// 中文: the compose layer with the system keyboard.
     let onCompose: () -> Void
-    /// Space held to talk; `onDictateMove` gets window coordinates.
+    /// 收起: put the keyboard away.
+    let onDismiss: () -> Void
+    /// `/` held: Claude's command panel, while the terminal runs Claude.
+    var commandsEnabled = false
+    var onCommands: () -> Void = {}
+    /// A key of the Mac rows was sent: the page brings a scrolled-back terminal to its cursor.
+    var onKeySent: () -> Void = {}
+    /// The microphone key held to talk; `onDictateMove` gets global coordinates.
     let onDictatePrewarm: () -> Void
     let onDictateBegin: () -> Void
     let onDictateMove: (CGPoint) -> Void
     let onDictateEnd: () -> Void
     let onDictateAbort: () -> Void
 
-    /// The key height fully open (D8).
-    static let flatKeyHeight: CGFloat = 48
+    /// Every row's height (D8).
+    static let keyHeight: CGFloat = 48
     static let topPadding: CGFloat = 8
     static let bottomPadding: CGFloat = 8
 
-    /// The key height that lets all six rows share `height` (the laptop pose's region below the
-    /// fold), never below the flat one.
-    static func keyHeight(filling height: CGFloat) -> CGFloat {
-        let rows = height - topPadding - bottomPadding - FullKeyBlockView.rowGap * 5
-        return max(flatKeyHeight, (rows / 6).rounded(.down))
+    /// The whole keyboard's height: the Claude row over the five Mac rows.
+    static var height: CGFloat {
+        topPadding + keyHeight + FullKeyBlockView.rowGap + FullKeyBlockView.height(keyHeight: keyHeight) + bottomPadding
     }
 
     private var sender: TerminalKeySender {
@@ -54,87 +54,102 @@ struct FullTerminalKeyboard: View {
         sender.sessionID != nil
     }
 
-    private var pendingSecretName: String? {
-        task.flatMap { client.pendingSecretRequests(taskID: $0.id).first?.name }
-    }
-
     var body: some View {
         VStack(spacing: FullKeyBlockView.rowGap) {
             claudeRow
             FullKeyBlock(
                 sender: sender,
-                keyHeight: keyHeight,
-                onDictatePrewarm: onDictatePrewarm,
-                onDictateBegin: onDictateBegin,
-                onDictateMove: onDictateMove,
-                onDictateEnd: onDictateEnd,
-                onDictateAbort: onDictateAbort
+                keyHeight: Self.keyHeight,
+                onSent: onKeySent,
+                onSlashHold: commandsEnabled ? onCommands : nil
             )
-            .frame(height: FullKeyBlockView.height(keyHeight: keyHeight))
+            .frame(height: FullKeyBlockView.height(keyHeight: Self.keyHeight))
         }
         .padding(.horizontal, TerminalInputArea.sideInset)
         .padding(.top, Self.topPadding)
         .padding(.bottom, Self.bottomPadding)
+        .frame(maxHeight: .infinity, alignment: .top)
         .background(Theme.background)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeight($0) }
-        // Outside the measured size, just above the keyboard's top edge over the terminal's last
-        // line: the bar never resizes the terminal (D10).
-        .overlay(alignment: .top) {
-            SecretRequestNotice(client: client, task: task, onOpen: onOpenSecret)
-                .padding(.horizontal, TerminalInputArea.sideInset)
-                .alignmentGuide(.top) { $0[.bottom] }
-        }
-        .animation(.smooth(duration: 0.2), value: pendingSecretName)
     }
 
     // MARK: Claude row
 
-    /// esc (7) · ⇧⇥ 模式 (10) · ^C (7) · gap (18) · 粘贴 (7) · 中文 (9), on the block's 58 columns.
+    /// esc (7) · ⇧⇥ 模式 (10) · ^C (7) · microphone (11) · 粘贴 (7) · 中文 (9) · 收起 (7), on the
+    /// block's 58 columns. 收起 works whether or not the terminal runs.
     private var claudeRow: some View {
-        let height = keyHeight
+        let height = Self.keyHeight
         // The unit comes from the width offered, never from a measurement of the keys (the
         // layout loop noted in `TerminalInputArea.keyRows`).
         return GeometryReader { proxy in
             let unit = proxy.size.width / FullKeyBlockView.columns
             HStack(spacing: 0) {
-                slot(7, unit: unit) {
-                    TerminalKey(sender: sender, label: "esc", height: height, functionSurface: true) { "\u{1b}" }
-                        .accessibilityLabel("Escape")
-                }
-                slot(10, unit: unit) {
-                    TerminalKey(sender: sender, label: "⇧⇥ 模式", height: height, functionSurface: true) { "\u{1b}[Z" }
-                        .accessibilityLabel("Shift Tab，切换模式")
-                }
-                slot(7, unit: unit) {
-                    TerminalKey(sender: sender, label: "^C", style: .destructive, height: height, functionSurface: true) {
-                        "\u{03}"
+                HStack(spacing: 0) {
+                    slot(7, unit: unit) {
+                        TerminalKey(sender: sender, label: "esc", height: height, functionSurface: true) { "\u{1b}" }
+                            .accessibilityLabel("Escape")
                     }
-                    .accessibilityLabel("Control C")
+                    slot(10, unit: unit) {
+                        TerminalKey(sender: sender, label: "⇧⇥ 模式", height: height, functionSurface: true) { "\u{1b}[Z" }
+                            .accessibilityLabel("Shift Tab，切换模式")
+                    }
+                    slot(7, unit: unit) {
+                        TerminalKey(sender: sender, label: "^C", style: .destructive, height: height, functionSurface: true) {
+                            "\u{03}"
+                        }
+                        .accessibilityLabel("Control C")
+                    }
+                    slot(11, unit: unit) {
+                        micKey(height: height)
+                    }
+                    slot(7, unit: unit) {
+                        pasteKey(height: height)
+                    }
+                    slot(9, unit: unit) {
+                        Button(action: onCompose) {
+                            KeyCap(label: "中文", height: height, functionSurface: true)
+                        }
+                        .buttonStyle(KeyPressStyle())
+                        .accessibilityLabel("中文输入")
+                    }
                 }
-                Color.clear
-                    .frame(width: max(0, unit * 18))
-                    .accessibilityHidden(true)
+                .disabled(!running)
+                .opacity(running ? 1 : FullKeyBlockView.inertAlpha)
                 slot(7, unit: unit) {
-                    pasteKey(height: height)
-                }
-                slot(9, unit: unit) {
-                    Button(action: onCompose) {
-                        KeyCap(label: "中文", height: height, functionSurface: true)
+                    Button(action: onDismiss) {
+                        KeyCap(systemImage: "keyboard.chevron.compact.down", height: height, functionSurface: true)
                     }
                     .buttonStyle(KeyPressStyle())
-                    .accessibilityLabel("中文输入")
+                    .accessibilityLabel("收起键盘")
                 }
             }
         }
         .frame(height: height)
-        .disabled(!running)
-        .opacity(running ? 1 : FullKeyBlockView.inertAlpha)
     }
 
     private func slot(_ span: CGFloat, unit: CGFloat, @ViewBuilder _ key: () -> some View) -> some View {
         key()
             .padding(.horizontal, FullKeyBlockView.keyMargin)
             .frame(width: max(0, unit * span))
+    }
+
+    /// Hold to talk, as the dock's microphone key (`HoldToTalk`): the dictation overlay covers the
+    /// page above the keyboard; slide onto 发送 / 取消, or lift for the confirm state. Space used
+    /// to talk on a hold, which held back every space until the finger lifted (2026-11-30). A tap
+    /// only answers with the light haptic: 中文 already opens the compose layer.
+    private func micKey(height: CGFloat) -> some View {
+        KeyCap(systemImage: "mic.fill", height: height, functionSurface: true)
+            .onTapGesture { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+            .modifier(HoldToTalk(
+                onPrewarm: onDictatePrewarm,
+                onBegin: onDictateBegin,
+                onMove: onDictateMove,
+                onEnd: onDictateEnd,
+                onAbort: onDictateAbort
+            ))
+            .accessibilityElement()
+            .accessibilityLabel("说话")
+            .accessibilityHint("按住说话")
+            .accessibilityAddTraits(.isButton)
     }
 
     /// 粘贴: an image on the clipboard is uploaded, text is pasted (`TerminalKeySender.paste`).
@@ -162,11 +177,8 @@ struct FullTerminalKeyboard: View {
 private struct FullKeyBlock: UIViewRepresentable {
     let sender: TerminalKeySender
     let keyHeight: CGFloat
-    let onDictatePrewarm: () -> Void
-    let onDictateBegin: () -> Void
-    let onDictateMove: (CGPoint) -> Void
-    let onDictateEnd: () -> Void
-    let onDictateAbort: () -> Void
+    let onSent: () -> Void
+    let onSlashHold: (() -> Void)?
 
     func makeUIView(context: Context) -> FullKeyBlockView {
         FullKeyBlockView()
@@ -176,22 +188,24 @@ private struct FullKeyBlock: UIViewRepresentable {
         view.keyHeight = keyHeight
         view.isActive = sender.sessionID != nil
         let sender = sender
+        let onSent = onSent
         view.onPress = { key, modifiers, repeated in
             Self.press(key, modifiers: modifiers, repeated: repeated, sender: sender)
+            onSent()
         }
-        view.onDictatePrewarm = onDictatePrewarm
-        view.onDictateBegin = onDictateBegin
-        view.onDictateMove = onDictateMove
-        view.onDictateEnd = onDictateEnd
-        view.onDictateAbort = onDictateAbort
+        view.onSlashHold = onSlashHold
     }
 
     static func dismantleUIView(_ view: FullKeyBlockView, coordinator: ()) {
         view.cancelAllTouches()
     }
 
+    /// One generator for the block, kept prepared: keys send on touch-down, and a generator made
+    /// at the press wakes the Taptic Engine late, so the tap is felt after the key (2026-11-30).
+    private static let haptic = UIImpactFeedbackGenerator(style: .light)
+
     /// Encodes with the active terminal's modes as they are now, then sends. The first press
-    /// of a key plays the light haptic (`TerminalKeySender.press`); a held key's repeats do not.
+    /// of a key plays the light haptic; a held key's repeats do not.
     private static func press(
         _ key: FullKey,
         modifiers: FullKeyModifiers,
@@ -200,18 +214,18 @@ private struct FullKeyBlock: UIViewRepresentable {
     ) {
         let registry = TerminalModeRegistry.shared
         let taskID = sender.task?.id
-        guard let bytes = FullKeyEncoder.bytes(
-            for: key,
-            modifiers: modifiers,
-            applicationCursor: taskID.map { registry.applicationCursor(taskID: $0) } ?? false,
-            keyboardEnhanced: taskID.map { registry.keyboardEnhanced(taskID: $0) } ?? false
-        ) else { return }
-        if repeated {
-            guard let sessionID = sender.sessionID else { return }
-            sender.client.sendInput(sessionID: sessionID, bytes)
-        } else {
-            sender.press(bytes)
+        guard let sessionID = sender.sessionID,
+              let bytes = FullKeyEncoder.bytes(
+                  for: key,
+                  modifiers: modifiers,
+                  applicationCursor: taskID.map { registry.applicationCursor(taskID: $0) } ?? false,
+                  keyboardEnhanced: taskID.map { registry.keyboardEnhanced(taskID: $0) } ?? false
+              ) else { return }
+        if !repeated {
+            haptic.impactOccurred()
+            haptic.prepare()
         }
+        sender.client.sendInput(sessionID: sessionID, bytes)
     }
 }
 
@@ -227,17 +241,21 @@ private struct FullKeyBlock: UIViewRepresentable {
 ///     ⇧ z x c v b n m , . / ↑
 ///     ctrl ⌥ space ← ↓ →
 ///
-/// - A key sends on release, once. A finger that slides more than 6 pt off its key cancels it;
-///   a modifier stays held wherever the finger goes.
-/// - ⌫ and the arrows held for 0.35 s send at once and then every 80 ms (`RepeatKey`'s timing).
+/// - A key sends the moment its finger lands, once, as on a hardware keyboard, so fast typing
+///   keeps its order and nothing waits for a lift. Sliding never cancels a key: nothing on this
+///   keyboard starts with a swipe. (It sent on release and cancelled a key whose finger slid 6 pt
+///   off, which reordered fast two-thumb typing and dropped keys on a thumb roll — 2026-11-30.)
+///   A modifier stays held wherever the finger goes.
+/// - ⌫ and the arrows send on landing and, held for 0.35 s, every 80 ms after that (`RepeatKey`'s
+///   timing).
 /// - Modifiers (D7): each is off, once or locked, and held while a finger is on it. A tap turns
 ///   off into once; a second tap within 300 ms locks; a later tap, or a tap on a lock, turns it
 ///   off. A key sent while a modifier is held applies it and uses that hold, and lifting a used
 ///   hold leaves the modifier as it was. Every key sent clears the once modifiers. ⇪ toggles ⇧
 ///   between off and locked.
-/// - Space (D6): a tap types a space; held for 0.33 s the microphone prewarms, held for 0.45 s
-///   talking begins and the finger's window position streams to the dictation overlay. While
-///   talking every other finger is ignored.
+/// - Space only types a space; talking is the Claude row's microphone key.
+/// - `/` (with `onSlashHold` set) is the one key that decides on lift: held for
+///   `SlashKey.holdDelay` it calls `onSlashHold` and types nothing, otherwise lifting types it.
 final class FullKeyBlockView: UIView {
     /// The grid's width in columns: a letter key takes 4.
     static let columns: CGFloat = 58
@@ -245,16 +263,11 @@ final class FullKeyBlockView: UIView {
     /// Each key's inset from its columns on either side.
     static let keyMargin: CGFloat = 3
     static let keyRadius: CGFloat = 12
-    /// How far a finger may slide off its key before the key is cancelled.
-    static let slop: CGFloat = 6
     /// The whole keyboard while the terminal is not running.
     static let inertAlpha: CGFloat = 0.45
     static let pressedAlpha: CGFloat = 0.6
     /// Two taps on a modifier within this long lock it.
     static let lockInterval: TimeInterval = 0.3
-    /// Space held this long prewarms the microphone, this long begins talking (D6).
-    static let prewarmDelay: Duration = .milliseconds(330)
-    static let talkDelay: Duration = .milliseconds(450)
 
     /// The block's height for a row height of `keyHeight`.
     static func height(keyHeight: CGFloat) -> CGFloat {
@@ -327,16 +340,10 @@ final class FullKeyBlockView: UIView {
     @MainActor
     private final class TrackedTouch {
         let slot: Int
-        /// Slid off its key, or another finger began talking: lifting sends nothing.
+        /// `/` held into Claude's command panel: lifting types nothing.
         var cancelled = false
-        /// A held ⌫ or arrow that started repeating: lifting sends nothing more.
-        var repeating = false
         /// A modifier hold that applied to a key: lifting leaves the modifier as it was.
         var used = false
-        /// Space held past the prewarm delay: the microphone is open.
-        var prewarmed = false
-        /// Space held past the talk delay.
-        var talking = false
         var timers: [Task<Void, Never>] = []
 
         init(slot: Int) {
@@ -351,7 +358,7 @@ final class FullKeyBlockView: UIView {
 
     // MARK: Inputs
 
-    var keyHeight: CGFloat = FullTerminalKeyboard.flatKeyHeight {
+    var keyHeight: CGFloat = FullTerminalKeyboard.keyHeight {
         didSet {
             guard keyHeight != oldValue else { return }
             setNeedsLayout()
@@ -363,19 +370,18 @@ final class FullKeyBlockView: UIView {
         didSet {
             guard isActive != oldValue else { return }
             alpha = isActive ? 1 : Self.inertAlpha
-            if !isActive { cancelTouches(keepingTalk: true) }
+            if !isActive { cancelAllTouches() }
             refresh()
         }
     }
 
     /// A key was sent: the key, the modifiers that apply, and whether it is a held key's repeat.
     var onPress: (FullKey, FullKeyModifiers, Bool) -> Void = { _, _, _ in }
-    var onDictatePrewarm: () -> Void = {}
-    var onDictateBegin: () -> Void = {}
-    /// The talking finger's position in window coordinates.
-    var onDictateMove: (CGPoint) -> Void = { _ in }
-    var onDictateEnd: () -> Void = {}
-    var onDictateAbort: () -> Void = {}
+    /// `/` held: Claude's command panel. Nil leaves `/` a plain key.
+    var onSlashHold: (() -> Void)?
+
+    /// The `/` key (shifted `?`).
+    private static let slashKey = FullKey.character(base: "/", shifted: "?")
 
     // MARK: State
 
@@ -447,10 +453,6 @@ final class FullKeyBlockView: UIView {
 
     // MARK: Touches
 
-    private var talking: Bool {
-        tracked.values.contains { $0.talking }
-    }
-
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
             begin(touch)
@@ -458,22 +460,9 @@ final class FullKeyBlockView: UIView {
         refresh()
     }
 
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        for touch in touches {
-            guard let entry = tracked[ObjectIdentifier(touch)], !entry.cancelled else { continue }
-            if entry.talking {
-                onDictateMove(touch.location(in: nil))
-                continue
-            }
-            let slot = Self.slots[entry.slot]
-            if case .modifier = slot.key { continue }
-            let allowed = keyFrame(slot).insetBy(dx: -Self.slop, dy: -Self.slop)
-            if !allowed.contains(touch.location(in: self)) {
-                cancel(entry)
-            }
-        }
-        refresh()
-    }
+    /// A finger that slides is still on its key: nothing to do. Overridden so the moves are not
+    /// passed up to a responder that never saw the touch begin.
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {}
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
@@ -486,51 +475,60 @@ final class FullKeyBlockView: UIView {
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
             guard let entry = tracked.removeValue(forKey: ObjectIdentifier(touch)) else { continue }
-            abandon(entry)
+            entry.stopTimers()
         }
         refresh()
     }
 
     override func willMove(toWindow newWindow: UIWindow?) {
         super.willMove(toWindow: newWindow)
-        // Taken off screen mid-press: a prewarmed microphone must be released.
+        // Taken off screen mid-press: a held key must stop repeating.
         if newWindow == nil { cancelAllTouches() }
     }
 
     /// Drops every finger as if the system cancelled them.
     func cancelAllTouches() {
-        cancelTouches(keepingTalk: false)
-    }
-
-    private func cancelTouches(keepingTalk: Bool) {
-        for (id, entry) in tracked where !(keepingTalk && entry.talking) {
-            tracked[id] = nil
-            abandon(entry)
+        for entry in tracked.values {
+            entry.stopTimers()
         }
+        tracked.removeAll()
         refresh()
     }
 
+    /// A finger lands: every key but a modifier, ⇪ and a `/` that may open the command panel
+    /// sends now.
     private func begin(_ touch: UITouch) {
-        guard isActive, !talking, let index = slotIndex(at: touch.location(in: self)) else { return }
+        guard isActive, let index = slotIndex(at: touch.location(in: self)) else { return }
         let entry = TrackedTouch(slot: index)
         tracked[ObjectIdentifier(touch)] = entry
         let key = Self.slots[index].key
-        if key == .space {
-            scheduleTalk(entry)
-        } else if key.repeats {
-            scheduleRepeat(entry, key: key)
+        switch key {
+        case .modifier, .capsLock:
+            break
+        case Self.slashKey where onSlashHold != nil:
+            scheduleSlashHold(entry)
+        default:
+            send(key, repeated: false)
+            if key.repeats { scheduleRepeat(entry, key: key) }
         }
     }
 
+    /// `/` held for the hold delay: the finger is spent on Claude's command panel, and lifting it
+    /// types nothing.
+    private func scheduleSlashHold(_ entry: TrackedTouch) {
+        entry.timers.append(Task { [weak self, weak entry] in
+            try? await Task.sleep(for: SlashKey.holdDelay)
+            guard !Task.isCancelled, let self, let entry, !entry.cancelled else { return }
+            entry.cancelled = true
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            self.refresh()
+            self.onSlashHold?()
+        })
+    }
+
+    /// A finger lifts: a modifier or ⇪ takes its tap, a `/` that did not open the panel types.
     private func end(_ entry: TrackedTouch) {
         entry.stopTimers()
-        if entry.talking {
-            onDictateEnd()
-            return
-        }
-        defer {
-            if entry.prewarmed { onDictateAbort() }
-        }
         guard !entry.cancelled else { return }
         let key = Self.slots[entry.slot].key
         switch key {
@@ -538,67 +536,24 @@ final class FullKeyBlockView: UIView {
             if !entry.used { tapModifier(modifier) }
         case .capsLock:
             toggleCapsLock()
+        case Self.slashKey where onSlashHold != nil:
+            send(key, repeated: false)
         default:
-            if !entry.repeating { send(key, repeated: false) }
+            break
         }
     }
 
-    /// The system took the touch (or the block went away): nothing is sent.
-    private func abandon(_ entry: TrackedTouch) {
-        entry.stopTimers()
-        if entry.talking || entry.prewarmed { onDictateAbort() }
-    }
-
-    private func cancel(_ entry: TrackedTouch) {
-        entry.cancelled = true
-        entry.stopTimers()
-        if entry.prewarmed {
-            entry.prewarmed = false
-            onDictateAbort()
-        }
-    }
-
+    /// ⌫ or an arrow held past the hold delay repeats until the finger lifts. The first press
+    /// was sent on landing.
     private func scheduleRepeat(_ entry: TrackedTouch, key: FullKey) {
         let interval = Duration.seconds(RepeatKey.repeatInterval)
-        entry.timers.append(Task { [weak self, weak entry] in
+        entry.timers.append(Task { [weak self] in
             try? await Task.sleep(for: RepeatKey.holdDelay)
-            guard !Task.isCancelled, let self, let entry, !entry.cancelled else { return }
-            entry.repeating = true
-            self.send(key, repeated: false)
-            while true {
-                try? await Task.sleep(for: interval)
-                guard !Task.isCancelled, !entry.cancelled else { return }
+            while !Task.isCancelled, let self {
                 self.send(key, repeated: true)
+                try? await Task.sleep(for: interval)
             }
         })
-    }
-
-    private func scheduleTalk(_ entry: TrackedTouch) {
-        entry.timers.append(Task { [weak self, weak entry] in
-            try? await Task.sleep(for: Self.prewarmDelay)
-            guard !Task.isCancelled, let self, let entry, !entry.cancelled else { return }
-            entry.prewarmed = true
-            self.onDictatePrewarm()
-        })
-        entry.timers.append(Task { [weak self, weak entry] in
-            try? await Task.sleep(for: Self.talkDelay)
-            guard !Task.isCancelled, let self, let entry, !entry.cancelled else { return }
-            self.beginTalking(entry)
-        })
-    }
-
-    private func beginTalking(_ entry: TrackedTouch) {
-        entry.talking = true
-        // Every other finger is ignored from here on: lifting them sends nothing. A second
-        // finger's prewarm shares the one session, so it is not torn down.
-        for other in tracked.values where other !== entry {
-            other.cancelled = true
-            other.prewarmed = false
-            other.stopTimers()
-        }
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        onDictateBegin()
-        refresh()
     }
 
     // MARK: Modifiers and sending
@@ -650,7 +605,7 @@ final class FullKeyBlockView: UIView {
 
     /// VoiceOver's activation: a tap on the key.
     private func activate(_ index: Int) -> Bool {
-        guard isActive, !talking else { return false }
+        guard isActive else { return false }
         let key = Self.slots[index].key
         switch key {
         case .modifier(let modifier):
@@ -669,17 +624,11 @@ final class FullKeyBlockView: UIView {
     /// Brings every cap and accessibility element in line with the state.
     private func refresh() {
         let shifted = applies(.shift)
-        var pressed = Set<Int>()
-        var talkingSlot: Int?
-        for entry in tracked.values where !entry.cancelled {
-            pressed.insert(entry.slot)
-            if entry.talking { talkingSlot = entry.slot }
-        }
+        let pressed = Set(tracked.values.filter { !$0.cancelled }.map(\.slot))
         for (index, slot) in Self.slots.enumerated() {
             var state = FullKeyCapView.State()
             state.pressed = pressed.contains(index)
             state.shifted = shifted
-            state.talking = talkingSlot == index
             switch slot.key {
             case .modifier(let modifier):
                 state.locked = latch(modifier) == .locked
@@ -708,8 +657,6 @@ private final class FullKeyCapView: UIView {
         var highlighted = false
         /// A locked modifier (or ⇪ while ⇧ is locked): inverted with a bar under the glyph.
         var locked = false
-        /// Space while talking.
-        var talking = false
     }
 
     var state = State() {
@@ -724,8 +671,6 @@ private final class FullKeyCapView: UIView {
     private let main = UILabel()
     /// A number or symbol key's shifted character, above `main`.
     private let alternate = UILabel()
-    /// The space key's microphone.
-    private let icon = UIImageView()
     /// Under a locked modifier's glyph.
     private let lockBar = UIView()
 
@@ -736,7 +681,6 @@ private final class FullKeyCapView: UIView {
     private static let muted = UIColor(Theme.mutedForeground)
     private static let primary = UIColor(Theme.primary)
     private static let primaryForeground = UIColor(Theme.primaryForeground)
-    private static let microphone = UIColor(Theme.microphone)
 
     init(key: FullKey) {
         self.key = key
@@ -752,9 +696,6 @@ private final class FullKeyCapView: UIView {
             addSubview(label)
         }
         alternate.isHidden = true
-        icon.contentMode = .center
-        icon.isHidden = true
-        addSubview(icon)
         lockBar.layer.cornerRadius = 1.25
         lockBar.isHidden = true
         addSubview(lockBar)
@@ -762,13 +703,8 @@ private final class FullKeyCapView: UIView {
         case .character:
             alternate.isHidden = false
         case .space:
-            icon.isHidden = false
-            icon.image = UIImage(
-                systemName: "mic",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)
-            )
-            main.text = "按住说话"
-            main.font = Theme.Fonts.FullKeyboard.hint
+            main.text = "space"
+            main.font = Theme.Fonts.FullKeyboard.function
         case .tab:
             main.text = "tab"
             main.font = Theme.Fonts.FullKeyboard.function
@@ -815,11 +751,7 @@ private final class FullKeyCapView: UIView {
         let fill: UIColor
         let stroke: UIColor
         let ink: UIColor
-        if state.talking {
-            fill = Self.microphone.withAlphaComponent(0.16)
-            stroke = Self.microphone.withAlphaComponent(0.45)
-            ink = Self.microphone
-        } else if inverted {
+        if inverted {
             fill = Self.primary
             stroke = .clear
             ink = Self.primaryForeground
@@ -831,7 +763,6 @@ private final class FullKeyCapView: UIView {
         backgroundColor = fill
         layer.borderColor = stroke.cgColor
         main.textColor = ink
-        icon.tintColor = ink
         lockBar.backgroundColor = ink
         lockBar.isHidden = !state.locked
 
@@ -847,11 +778,6 @@ private final class FullKeyCapView: UIView {
             alternate.textColor = state.shifted ? Self.foreground : Self.muted
             main.font = state.shifted ? Theme.Fonts.FullKeyboard.alternate : Theme.Fonts.FullKeyboard.character
             main.textColor = state.shifted ? Self.muted : Self.foreground
-        case .space:
-            icon.image = UIImage(
-                systemName: state.talking ? "mic.fill" : "mic",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)
-            )
         default:
             break
         }
@@ -874,19 +800,6 @@ private final class FullKeyCapView: UIView {
             let y = bounds.midY - total / 2
             alternate.frame = CGRect(x: inset.minX, y: y, width: inset.width, height: top.height)
             main.frame = CGRect(x: inset.minX, y: y + top.height + gap, width: inset.width, height: bottom.height)
-        case .space:
-            let gap: CGFloat = 7
-            let iconSize = icon.image?.size ?? .zero
-            let text = main.sizeThatFits(inset.size)
-            let width = min(inset.width, iconSize.width + gap + text.width)
-            let x = bounds.midX - width / 2
-            icon.frame = CGRect(x: x, y: bounds.midY - iconSize.height / 2, width: iconSize.width, height: iconSize.height)
-            main.frame = CGRect(
-                x: x + iconSize.width + gap,
-                y: bounds.midY - text.height / 2,
-                width: max(0, width - iconSize.width - gap),
-                height: text.height
-            )
         default:
             main.frame = inset
         }
@@ -923,7 +836,7 @@ private final class FullKeyAccessibilityElement: UIAccessibilityElement {
         case .tab: "Tab"
         case .enter: "回车"
         case .backspace: "删除"
-        case .space: "空格，按住说话"
+        case .space: "空格"
         case .arrow(.up): "上"
         case .arrow(.down): "下"
         case .arrow(.left): "左"

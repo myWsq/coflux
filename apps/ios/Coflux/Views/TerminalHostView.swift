@@ -20,23 +20,49 @@ final class TerminalModeRegistry {
         let applicationCursor: () -> Bool
         let keyboardEnhanced: () -> Bool
         let scrollToBottom: () -> Void
+        let focus: () -> Void
     }
 
     private var entries: [String: Entry] = [:]
+    /// A terminal asked to take first responder before its view registered.
+    private var pendingFocus: String?
 
     func register(
         taskID: String,
         token: UUID,
         applicationCursor: @escaping () -> Bool,
         keyboardEnhanced: @escaping () -> Bool,
-        scrollToBottom: @escaping () -> Void
+        scrollToBottom: @escaping () -> Void,
+        focus: @escaping () -> Void
     ) {
         entries[taskID] = Entry(
             token: token,
             applicationCursor: applicationCursor,
             keyboardEnhanced: keyboardEnhanced,
-            scrollToBottom: scrollToBottom
+            scrollToBottom: scrollToBottom,
+            focus: focus
         )
+        if pendingFocus == taskID {
+            pendingFocus = nil
+            focusSoon(focus)
+        }
+    }
+
+    /// Makes the terminal's view first responder, so the system presents its input view (the
+    /// tall layout's keyboard). A view that has not registered yet takes it when it does.
+    func focus(taskID: String) {
+        if let entry = entries[taskID] {
+            pendingFocus = nil
+            focusSoon(entry.focus)
+        } else {
+            pendingFocus = taskID
+        }
+    }
+
+    /// Outside the current SwiftUI update: taking first responder posts the keyboard's
+    /// notifications at once, and the page sets its state from them.
+    private func focusSoon(_ focus: @escaping () -> Void) {
+        DispatchQueue.main.async { focus() }
     }
 
     /// Removes the entry only while it is still the caller's.
@@ -75,6 +101,12 @@ struct TerminalHostView: UIViewRepresentable {
     var onSizeChanged: ((UInt32, UInt32) -> Void)?
     /// 离底态变化上报（plan 056）：true = 已在底部。详情页据此显隐滚到底浮键
     var onAtBottomChanged: ((Bool) -> Void)?
+    /// The keyboard the system presents while this view is first responder (the tall layout's
+    /// `TerminalKeyboardPanel`); nil keeps the system keyboard away (plan 053).
+    var keyboard: UIView?
+    /// How the tall layout's keyboard lies over this terminal: the view lifts itself clear of
+    /// it, as far as its content needs and without changing size (`TerminalLiftView`).
+    var keyboardCover = TerminalKeyboardCover.none
 
     /// ANSI 16 色对齐 web xterm theme（terminal-pane.tsx:197-211）。web 未指定的
     /// bright 位沿用 normal 同色（brightBlack/brightWhite 例外），保持双端观感一致。
@@ -89,12 +121,13 @@ struct TerminalHostView: UIViewRepresentable {
         )
     }
 
-    func makeUIView(context: Context) -> TerminalView {
+    func makeUIView(context: Context) -> TerminalLiftView {
         let view = CofluxTerminalView(frame: .zero)
         // 纯显示化（plan 053）：inputView 置空视图挡系统键盘（点按不再弹）、
         // 置 nil 去内置快捷条；保留 firstResponder → 长按选择/拷贝、外接硬件
-        // 键盘直通不受影响。软键盘输入一律走 TerminalInputArea。
-        view.inputView = UIView()
+        // 键盘直通不受影响。软键盘输入一律走 TerminalInputArea。The tall layout gives its
+        // own keyboard instead (`keyboard`), which the system presents in the keyboard's place.
+        view.inputView = keyboard ?? context.coordinator.blankInput
         view.inputAccessoryView = nil
         // 点状态栏回顶是 UIScrollView 系统默认，终端场景纯误触源（plan 056）；
         // 反向的滚到底走右下浮键
@@ -114,16 +147,33 @@ struct TerminalHostView: UIViewRepresentable {
         view.caretColor = Theme.terminalForegroundUIColor
         view.installColors(Self.webAnsiPalette)
         view.setCursorStyle(.blinkBar)
+        let lift = TerminalLiftView(terminal: view)
+        lift.backgroundColor = Theme.terminalUIColor
         context.coordinator.terminalView = view
+        context.coordinator.liftView = lift
         context.coordinator.isOwner = ownerCheck()
-        return view
+        return lift
     }
 
-    func updateUIView(_ uiView: TerminalView, context: Context) {
+    func updateUIView(_ liftView: TerminalLiftView, context: Context) {
+        let uiView = liftView.terminal
         let coordinator = context.coordinator
         coordinator.taskID = taskID
         coordinator.isOwner = ownerCheck()
         coordinator.bind(sessionID: sessionID)
+        // The layout changed into or out of the tall one: swap the keyboard, at once if it shows.
+        let input = keyboard ?? coordinator.blankInput
+        if uiView.inputView !== input {
+            uiView.inputView = input
+            if uiView.isFirstResponder { uiView.reloadInputViews() }
+        }
+        // Lifted for the keyboard, the terminal's top goes under the top bar, which UIKit would
+        // answer with a top content inset: the rows would slide back down inside the view. The
+        // tall layout's terminal lies inside the safe area at rest, so nothing changes there;
+        // the other layouts keep the default.
+        let insets: UIScrollView.ContentInsetAdjustmentBehavior = keyboard == nil ? .automatic : .never
+        if uiView.contentInsetAdjustmentBehavior != insets { uiView.contentInsetAdjustmentBehavior = insets }
+        liftView.setCover(keyboardCover)
         guard coordinator.isOwner() else { return }
         TerminalModeRegistry.shared.register(
             taskID: taskID,
@@ -138,6 +188,9 @@ struct TerminalHostView: UIViewRepresentable {
                 // after the jump and the view bounces against the bottom a few times.
                 uiView.setContentOffset(uiView.contentOffset, animated: false)
                 uiView.scroll(toPosition: 1.0)
+            },
+            focus: { [weak uiView] in
+                uiView?.takeFocus()
             }
         )
     }
@@ -149,7 +202,7 @@ struct TerminalHostView: UIViewRepresentable {
         return { [weak ownership] in ownership?.isOwned(taskID, by: scene) ?? true }
     }
 
-    static func dismantleUIView(_ uiView: TerminalView, coordinator: Coordinator) {
+    static func dismantleUIView(_ uiView: TerminalLiftView, coordinator: Coordinator) {
         coordinator.release()
     }
 
@@ -170,6 +223,12 @@ struct TerminalHostView: UIViewRepresentable {
         private let onAtBottomChanged: ((Bool) -> Void)?
         private var lastAtBottom: Bool?
         weak var terminalView: TerminalView?
+        /// The view that lifts the terminal clear of the tall layout's keyboard: told whenever
+        /// what the terminal shows may have changed.
+        weak var liftView: TerminalLiftView?
+        /// The input view that keeps the system keyboard away; one per view, so a swap compares
+        /// by identity.
+        let blankInput = UIView()
         /// This view's token in `TerminalModeRegistry`.
         let registryToken = UUID()
         var isOwner: @MainActor () -> Bool = { true }
@@ -204,6 +263,7 @@ struct TerminalHostView: UIViewRepresentable {
                 // feed 后补刷离底态：新输出/replace 会改变 scrollback 与 yDisp，
                 // 而 scrolled 回调只保证用户拖动路径（plan 056 landmine）
                 self.reportScrollState()
+                self.liftView?.contentChanged()
             }
             let dims = terminalView.terminalDimensions
             client.startTask(taskID: taskID, cols: UInt32(dims.cols), rows: UInt32(dims.rows))
@@ -231,6 +291,11 @@ struct TerminalHostView: UIViewRepresentable {
             let cols = UInt32(newCols)
             let rows = UInt32(newRows)
             onSizeChanged?(cols, rows)
+            liftView?.contentChanged()
+            #if DEBUG
+            // TEMPORARY PROBE, see `TerminalLiftView.probe`: the keyboard must never land here.
+            liftView?.probe("resize \(newCols)x\(newRows)")
+            #endif
             guard let sessionID = boundSessionID, isOwner() else { return }
             // 尾沿去抖：布局连续变化（窗口缩放、折叠姿态切换、状态横幅出现）只把最终
             // 尺寸发给 daemon，避免 SIGWINCH 风暴让远端 TUI 重画闪动（plan 053）
@@ -256,6 +321,7 @@ struct TerminalHostView: UIViewRepresentable {
         func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
         func scrolled(source: TerminalView, position: Double) {
             reportScrollState()
+            liftView?.contentChanged()
         }
         func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {
             if let url = URL(string: request.link), url.scheme == "https" || url.scheme == "http" {
@@ -293,6 +359,50 @@ struct TerminalHostView: UIViewRepresentable {
 /// behaves as it always did.
 final class CofluxTerminalView: TerminalView {
     private let verticalOnly = VerticalPanDelegate()
+    /// Asked to take first responder before it was in a window: it takes it on arriving.
+    private var focusOnWindow = false
+    /// The terminal view that took first responder last: the one that puts the keyboard away.
+    private(set) static weak var focused: CofluxTerminalView?
+
+    /// Set only while `takeFocus` asks for first responder.
+    private var focusRequested = false
+
+    /// With the tall layout's keyboard as its input view (a `UIInputView`), the view takes first
+    /// responder only when asked (`takeFocus`: the 键盘 item, entering the layout, opening the
+    /// page). SwiftTerm takes it on a tap, a double tap or a long press, and taps meant for the
+    /// terminal kept bringing the keyboard up by accident (2026-11-30); a tap brought it up on
+    /// purpose before. The other layouts' blank input view keeps SwiftTerm's behaviour, for
+    /// selection and a hardware keyboard.
+    override func becomeFirstResponder() -> Bool {
+        if inputView is UIInputView, !focusRequested, !isFirstResponder { return false }
+        let became = super.becomeFirstResponder()
+        if became { Self.focused = self }
+        return became
+    }
+
+    /// Takes first responder now, or as soon as the view is in a window.
+    func takeFocus() {
+        guard window != nil else {
+            focusOnWindow = true
+            return
+        }
+        focusOnWindow = false
+        if !isFirstResponder { requestFocus() }
+    }
+
+    private func requestFocus() {
+        focusRequested = true
+        defer { focusRequested = false }
+        _ = becomeFirstResponder()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil, focusOnWindow {
+            focusOnWindow = false
+            requestFocus()
+        }
+    }
 
     override func addGestureRecognizer(_ gestureRecognizer: UIGestureRecognizer) {
         if type(of: gestureRecognizer) == UIPanGestureRecognizer.self,

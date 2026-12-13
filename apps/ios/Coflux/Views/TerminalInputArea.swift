@@ -18,7 +18,7 @@ enum ComposerPayload {
 }
 
 /// Sends keys and uploads to the active terminal's session. Shared by the dock's key row and the
-/// full keypad, so every key sends exactly what the old control pad sent.
+/// full keyboard, so every key sends exactly what the old control pad sent.
 @MainActor
 struct TerminalKeySender {
     let client: CofluxClient
@@ -218,10 +218,10 @@ struct TerminalKey: View {
 }
 
 /// A key that repeats (arrows, backspace): a tap sends once on release; held for 0.35 s it sends
-/// at once and then every 80 ms until released. A finger that moves past the dock's drag
-/// threshold cancels the key without sending, so a swipe that starts on it moves the extra keys
-/// instead. (It used to send on touch-down, like a hardware key, which fired an arrow at the
-/// start of every swipe begun on one — seen on the Duo, 2026-11-10.)
+/// at once and then every 80 ms until released. A finger that wanders more than 10 pt cancels
+/// the key without sending: a slip is not a press. (It used to send on touch-down, like a
+/// hardware key, which fired an arrow at the start of every swipe begun on one — seen on the Duo,
+/// 2026-11-10.)
 struct RepeatKey: View {
     let sender: TerminalKeySender
     var label: String?
@@ -229,8 +229,7 @@ struct RepeatKey: View {
     var height: CGFloat = Theme.Metrics.keyHeight
     let bytes: () -> String
 
-    /// How far the finger may wander before the touch counts as a swipe: the dock's drag
-    /// threshold, so the key gives up exactly when the extra keys start to follow.
+    /// How far the finger may wander before the touch is no longer a press.
     private static let slop: CGFloat = 10
     /// Also the full keyboard's repeat timing (`FullKeyBlockView`).
     static let holdDelay: Duration = .milliseconds(350)
@@ -247,7 +246,6 @@ struct RepeatKey: View {
         KeyCap(label: label, systemImage: systemImage, height: height)
             .opacity(phase == .pressed || phase == .repeating ? 0.6 : 1)
             .animation(.easeOut(duration: 0.08), value: phase)
-            // Global coordinates: the dock moves under the finger once the extra keys follow it.
             .gesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .global)
                     .updating($touching) { _, state, _ in state = true }
@@ -314,6 +312,87 @@ struct RepeatKey: View {
     }
 }
 
+/// The dock's `/`: a tap types it; held for `holdDelay` while the terminal runs Claude it opens
+/// Claude's command panel instead (plan 20261118-ios-claude-command-panel) and types nothing.
+/// Elsewhere a hold types `/` like a tap.
+///
+/// Timed from touch-down by its own clock, like `RepeatKey` and the talk key: the cap dims at
+/// once and the panel opens the moment the hold is reached, with the finger still down. (Built
+/// on SwiftUI's tap plus long-press pair it waited on their arbitration and felt sluggish next
+/// to the talk key — seen on the Duo, 2026-11-18.) A finger that wanders more than 10 pt
+/// cancels it without typing.
+struct SlashKey: View {
+    let sender: TerminalKeySender
+    let commandsEnabled: Bool
+    let onCommands: () -> Void
+
+    /// Shorter than the repeat keys' 0.35 s, which felt too long here (owner, 2026-11-18). Also
+    /// the tall keyboard's `/` (`FullKeyBlockView`).
+    static let holdDelay: Duration = .milliseconds(250)
+    private static let slop: CGFloat = 10
+
+    private enum Phase { case idle, pressed, held, cancelled }
+
+    @GestureState private var touching = false
+    @State private var phase = Phase.idle
+    @State private var hold: Task<Void, Never>?
+
+    var body: some View {
+        KeyCap(label: "/")
+            .opacity(phase == .pressed || phase == .held ? 0.6 : 1)
+            .animation(.easeOut(duration: 0.08), value: phase)
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                    .updating($touching) { _, state, _ in state = true }
+                    .onChanged { value in
+                        switch phase {
+                        case .idle:
+                            begin()
+                        case .pressed:
+                            let moved = value.translation
+                            if hypot(moved.width, moved.height) > Self.slop { finish(.cancelled) }
+                        case .held, .cancelled:
+                            break
+                        }
+                    }
+                    .onEnded { _ in
+                        if phase == .pressed { sender.press("/") }
+                        finish(.idle)
+                    }
+            )
+            // The system took the touch: nothing is typed.
+            .onChange(of: touching) { _, touching in
+                if !touching { finish(.idle) }
+            }
+            .onDisappear { finish(.idle) }
+            .accessibilityElement()
+            .accessibilityLabel("/")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { sender.press("/") }
+            .accessibilityAction(named: "Claude 命令") {
+                if commandsEnabled { onCommands() }
+            }
+    }
+
+    private func begin() {
+        phase = .pressed
+        guard commandsEnabled else { return }
+        hold = Task { @MainActor in
+            try? await Task.sleep(for: Self.holdDelay)
+            guard !Task.isCancelled, phase == .pressed else { return }
+            phase = .held
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            onCommands()
+        }
+    }
+
+    private func finish(_ next: Phase) {
+        hold?.cancel()
+        hold = nil
+        phase = next
+    }
+}
+
 // MARK: - The dock
 
 /// The terminal page's dock: an optional secret-request bar over a fixed key row, pinned to the
@@ -322,52 +401,32 @@ struct RepeatKey: View {
 ///
 /// - Key row: the same keys whatever the agent is doing (user's call, 2026-11-10: a waiting
 ///   agent gets no banner and no option keys — its menu is answered with the ordinary keys).
-/// - Extra keys: a swipe up anywhere over the dock brings the keys the quick rows leave out
-///   (`TerminalExtraKeys`) up above the quick rows, following the finger; the host owns how much
-///   shows (`keypadReveal`), snaps it open or shut on release, and pushes the terminal up by the
-///   same amount. A swipe down puts them away.
+/// - Nothing to pull out (user's call, 2026-11-18): the extra keys a swipe up used to bring out,
+///   and later the letter layer that replaced them, went unused.
 /// - The row has one fixed height, and the secret-request bar floats above the dock outside its
 ///   measured size, so it never changes the terminal's size.
-/// - Laptop pose: `inlineKeypad` shows the quick rows and the extra keys below the fold.
 ///
 /// 终端本体是纯显示（DisplayOnlyTerminalView），软键盘输入全部从这里与成文层走 client.sendInput。
 struct TerminalInputArea: View {
     let client: CofluxClient
     let task: Coflux_V1_Task?
-    var inlineKeypad = false
     /// Space below the keys: `railBottomGap` where the page runs to the screen's bottom edge.
     var bottomGap: CGFloat = 8
-    /// How much of the extra keys show above the key rows, 0 … their natural height.
-    var keypadReveal: CGFloat = 0
-    /// The extra keys' natural height.
-    let onKeypadHeight: (CGFloat) -> Void
     /// The resting dock's height (the key rows): the terminal ends above it.
     let onRestingHeight: (CGFloat) -> Void
-    /// A vertical drag over the keys: the translation so far.
-    let onKeypadDrag: (CGFloat) -> Void
-    /// The drag ended: its predicted final translation (a flick carries on).
-    let onKeypadDragEnd: (CGFloat) -> Void
-    /// VoiceOver's expand / collapse action.
-    let onKeypadToggle: () -> Void
     /// Open the secret request sheet of the active terminal.
     let onOpenSecret: () -> Void
     /// The input key's tap: the compose layer with the system keyboard.
     let onCompose: () -> Void
+    /// `/` held: Claude's command panel, while the terminal runs Claude.
+    var commandsEnabled = false
+    var onCommands: () -> Void = {}
     /// The input key's hold to talk (see `HoldToTalk`).
     let onDictatePrewarm: () -> Void
     let onDictateBegin: () -> Void
     let onDictateMove: (CGPoint) -> Void
     let onDictateEnd: () -> Void
     let onDictateAbort: () -> Void
-
-    /// The extra keys' natural height (measured at a fixed size, so it never feeds back).
-    @State private var extrasHeight: CGFloat = 0
-    /// A keypad drag is under way. Resets by itself however the drag ends — including when the
-    /// system cancels it, where `onEnded` never runs; the reset then settles the keypad.
-    @GestureState private var draggingKeypad = false
-    /// The last drag's predicted end, for settling a cancelled drag.
-    @State private var lastPredictedTranslation: CGFloat = 0
-
 
     private var sender: TerminalKeySender {
         TerminalKeySender(client: client, task: task)
@@ -378,71 +437,19 @@ struct TerminalInputArea: View {
     }
 
     var body: some View {
-        Group {
-            if inlineKeypad {
-                VStack(spacing: 7) {
-                    notice
-                        .padding(.bottom, 3)
-                    keyRows
-                    TerminalExtraKeys(client: client, task: task)
-                }
-                .padding(.horizontal, Self.sideInset)
-                .padding(.vertical, 8)
-                .background(Theme.background)
-            } else {
-                dock
-            }
-        }
-        .animation(.smooth(duration: 0.2), value: pendingSecret?.name)
+        dock
+            .animation(.smooth(duration: 0.2), value: pendingSecret?.name)
     }
 
     private var dock: some View {
-        // 0 … 1: how far the extra keys are out.
-        let progress = extrasHeight > 0 ? min(max(keypadReveal / extrasHeight, 0), 1) : 0
-        return VStack(spacing: 0) {
-            // Above the quick rows, which never move: always mounted at their natural height and
-            // shown through a window that grows upwards from the quick rows, so the row nearest
-            // them comes out first, as if rising from behind them; the keys fade and settle from
-            // slightly smaller while they come.
-            TerminalExtraKeys(client: client, task: task)
-                .padding(.horizontal, Self.sideInset)
-                .padding(.top, 8)
-                .fixedSize(horizontal: false, vertical: true)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                    extrasHeight = height
-                    onKeypadHeight(height)
-                }
-                .opacity(progress)
-                .scaleEffect(0.92 + 0.08 * progress, anchor: .bottom)
-                .frame(height: keypadReveal, alignment: .bottom)
-                .clipped()
-                // Hit-testable while a drag runs: dropping hit testing mid-drag (as the keys
-                // shrink) would cancel the drag and leave the keypad half out.
-                .allowsHitTesting(progress > 0.9 || draggingKeypad)
-                .accessibilityHidden(keypadReveal == 0)
-            keyRows
-                .padding(.horizontal, Self.sideInset)
-                .padding(.top, 8)
-                .padding(.bottom, bottomGap)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onRestingHeight($0) }
-        }
-        .background(Theme.terminal)
-        // One vertical drag over the whole dock — keys and gaps: up brings the extra keys
-        // out, down puts them away. Simultaneous, so it never takes a key's tap away; per-key
-        // high-priority drags lost to the keys' own gestures on the device. The host ignores it
-        // while talking, where the finger slides up from the input key onto 发送 / 取消.
-        .simultaneousGesture(keypadDrag(minimumDistance: 10))
-        // A drag the system cancelled never reaches onEnded: settle it here. After a normal end
-        // this second call finds no drag running and does nothing.
-        .onChange(of: draggingKeypad) { _, dragging in
-            if !dragging { onKeypadDragEnd(lastPredictedTranslation) }
-        }
-        // No handle (user's call, 2026-11-08): the swipe over the keys is the whole gesture.
-        // VoiceOver gets it as an action.
-        .accessibilityAction(named: keypadReveal > 0 ? "收起按键" : "展开按键") { onKeypadToggle() }
-        // Outside the measured size, floating just above the dock's top edge — so it rises with
-        // the extra keys — over the terminal's last line: the notice never resizes the terminal
-        // (D13).
+        keyRows
+            .padding(.horizontal, Self.sideInset)
+            .padding(.top, 8)
+            .padding(.bottom, bottomGap)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onRestingHeight($0) }
+            .background(Theme.terminal)
+        // Outside the measured size, floating just above the dock's top edge over the terminal's
+        // last line: the notice never resizes the terminal (D13).
         .overlay(alignment: .top) {
             notice
                 .padding(.horizontal, Self.sideInset)
@@ -458,18 +465,6 @@ struct TerminalInputArea: View {
     /// display. Elsewhere the safe area already keeps them off the edge.
     static let railBottomGap: CGFloat = 25
 
-    /// Global coordinates: the dock moves under the finger while it drags, and a local
-    /// translation would feed back into itself.
-    private func keypadDrag(minimumDistance: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: minimumDistance, coordinateSpace: .global)
-            .updating($draggingKeypad) { _, state, _ in state = true }
-            .onChanged { value in
-                lastPredictedTranslation = value.predictedEndTranslation.height
-                onKeypadDrag(value.translation.height)
-            }
-            .onEnded { onKeypadDragEnd($0.predictedEndTranslation.height) }
-    }
-
     // MARK: Notice bar
 
     private var notice: some View {
@@ -478,14 +473,13 @@ struct TerminalInputArea: View {
 
     // MARK: Key row
 
-    /// Two rows on seven equal columns, the microphone two columns wide beside ↑ and a tall ⏎
-    /// spanning both rows (user's layout, 2026-11-08):
+    /// Two rows on seven equal columns, every key one column and a tall ⏎ spanning both rows
+    /// (user's layout, 2026-11-08; `/` beside ↑ and the input key one column wide, 2026-11-18:
+    /// held, `/` opens Claude's command panel, and where it sat among ^C and ^D it was held by
+    /// mistake):
     ///
-    ///     esc  tab  [  🎤  ]  ↑  ⌫  ⏎
-    ///     ^C   ^D   /    ←    ↓  →  ⏎
-    ///
-    /// Every key but the microphone also drags the extra keys out; the microphone is left out, so sliding up from it
-    /// while talking (onto 发送 / 取消) never moves them.
+    ///     esc  tab  🎤  /   ↑  ⌫  ⏎
+    ///     ^C   ^D   ⇧⇥   ←   ↓  →  ⏎
     private var keyRows: some View {
         let height = Theme.Metrics.keyHeight
         let spacing: CGFloat = 7
@@ -499,7 +493,7 @@ struct TerminalInputArea: View {
         .frame(height: height * 2 + spacing)
     }
 
-    /// Seven columns of `column` each: ⏎ takes one, the microphone two.
+    /// Seven columns of `column` each, one per key.
     private func keyColumns(column: CGFloat, height: CGFloat, spacing: CGFloat) -> some View {
         HStack(spacing: spacing) {
             VStack(spacing: spacing) {
@@ -509,8 +503,9 @@ struct TerminalInputArea: View {
                         TerminalKey(sender: sender, label: "tab") { "\t" }
                     }
                     micKey(height: height)
-                        .frame(width: column * 2 + spacing)
+                        .frame(width: column)
                     terminalKeys {
+                        SlashKey(sender: sender, commandsEnabled: commandsEnabled, onCommands: onCommands)
                         RepeatKey(sender: sender, label: "↑") { sender.arrowBytes("A") }
                         RepeatKey(sender: sender, systemImage: "delete.left") { "\u{7f}" }
                             .accessibilityLabel("删除")
@@ -520,7 +515,8 @@ struct TerminalInputArea: View {
                     terminalKeys {
                         TerminalKey(sender: sender, label: "^C", style: .destructive) { "\u{03}" }
                         TerminalKey(sender: sender, label: "^D") { "\u{04}" }
-                        TerminalKey(sender: sender, label: "/") { "/" }
+                        TerminalKey(sender: sender, label: "⇧⇥") { "\u{1b}[Z" }
+                            .accessibilityLabel("Shift Tab，切换模式")
                         RepeatKey(sender: sender, label: "←") { sender.arrowBytes("D") }
                         RepeatKey(sender: sender, label: "↓") { sender.arrowBytes("B") }
                         RepeatKey(sender: sender, label: "→") { sender.arrowBytes("C") }
@@ -549,18 +545,7 @@ struct TerminalInputArea: View {
     /// the confirm state). A tap only answers with a light haptic: talking needs the hold.
     /// Tap: type (the compose layer with the system keyboard). Hold: talk.
     private func micKey(height: CGFloat) -> some View {
-        KeyCap(height: height)
-            .overlay {
-                HStack(spacing: 10) {
-                    Image(systemName: "keyboard")
-                    Rectangle()
-                        .fill(Theme.border)
-                        .frame(width: 1, height: 16)
-                    Image(systemName: "mic.fill")
-                }
-                .font(Theme.Fonts.key)
-                .foregroundStyle(Theme.foreground)
-            }
+        KeyCap(systemImage: "mic.fill", height: height)
             .onTapGesture { onCompose() }
             .modifier(HoldToTalk(
                 onPrewarm: onDictatePrewarm,
@@ -579,9 +564,10 @@ struct TerminalInputArea: View {
 
 // MARK: - Secret request bar
 
-/// The active terminal's pending secret request as a bar (tap to provide it). Shared by the dock
-/// and the full keyboard, which both float it just above their top edge, outside their measured
-/// height, so it never resizes the terminal (D13). Empty while nothing is pending.
+/// The active terminal's pending secret request as a bar (tap to provide it). The dock floats it
+/// just above its top edge, outside its measured height; the tall layout over the terminal's
+/// bottom rows, above its keyboard. Either way it never resizes the terminal (D13). Empty while
+/// nothing is pending.
 struct SecretRequestNotice: View {
     let client: CofluxClient
     let task: Coflux_V1_Task?
@@ -632,47 +618,6 @@ struct SecretRequestNotice: View {
         .background(Theme.warning.opacity(0.1), in: RoundedRectangle(cornerRadius: 18))
         .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Theme.warning.opacity(0.3), lineWidth: 1))
         .padding(.bottom, 2)
-    }
-}
-
-// MARK: - The extra keys
-
-/// The keys the two quick rows leave out (user's call, 2026-11-08: pulling the dock up shows only
-/// what is not already on screen), on the same seven columns:
-///
-///     1   2   3   4   q   :   ~
-///     ⇧⇥  ^R  ^U  ^L  ^Z  |   ^W
-///
-/// Pulled out below the quick rows, inline in the laptop pose, or as a sheet in a short window.
-/// 粘贴, 相册 and 文件 live on the toolbar (粘贴 and 附件).
-struct TerminalExtraKeys: View {
-    let client: CofluxClient
-    let task: Coflux_V1_Task?
-
-    private var sender: TerminalKeySender {
-        TerminalKeySender(client: client, task: task)
-    }
-
-    var body: some View {
-        VStack(spacing: 7) {
-            HStack(spacing: 7) {
-                ForEach(["1", "2", "3", "4", "q", ":", "~"], id: \.self) { key in
-                    TerminalKey(sender: sender, label: key) { key }
-                }
-            }
-            HStack(spacing: 7) {
-                TerminalKey(sender: sender, label: "⇧⇥") { "\u{1b}[Z" }
-                    .accessibilityLabel("Shift Tab")
-                TerminalKey(sender: sender, label: "^R") { "\u{12}" }
-                TerminalKey(sender: sender, label: "^U") { "\u{15}" }
-                TerminalKey(sender: sender, label: "^L") { "\u{0c}" }
-                TerminalKey(sender: sender, label: "^Z") { "\u{1a}" }
-                TerminalKey(sender: sender, label: "|") { "|" }
-                TerminalKey(sender: sender, label: "^W") { "\u{17}" }
-            }
-        }
-        .disabled(sender.sessionID == nil)
-        .opacity(sender.sessionID == nil ? 0.45 : 1)
     }
 }
 
