@@ -98,7 +98,10 @@ before every model call of a turn; only the turn's first call (`invocationNum` 0
 or absent, since agy omits zero-valued fields) is considered, and it injects the
 block again only when the run is not yet ready or the workspace changed, as
 UserPromptSubmit does for the other hosts. Every later call answers `{}` before
-reading any file or calling the local API. agy parses hook output strictly, so the
+reading any file or calling the local API. Because agy runs hooks in the plugin
+directory rather than the session's, every local API request the hook makes
+declares the payload's `cwd` as its own; a payload without one gets `{}` (or the
+unavailable block on `SessionStart`). agy parses hook output strictly, so the
 hook always prints exactly one JSON object: `{}`, or the block as
 `{"injectSteps":[{"systemMessage":{"systemMessage":"…"}}]}`.
 

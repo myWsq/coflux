@@ -438,10 +438,12 @@ fn bundle_root() -> PathBuf {
         .unwrap_or_default()
 }
 /// The session-start answer of every host: the block for the located workspace, or the one-line
-/// unavailable block.
-fn start_context(root: &Path, host: &str, cwd: &str) -> String {
-    let located =
-        local("workspace.locate", Some(cwd)).or_else(|_| local("workspace.current", None));
+/// unavailable block. `declared` is the directory each request declares as its own `cwd`: the
+/// hook's for Claude and Codex, which run hooks in the session's directory, and the payload's for
+/// agy, which runs them in the plugin directory.
+fn start_context(root: &Path, host: &str, cwd: &str, declared: &str) -> String {
+    let located = local_at("workspace.locate", Some(cwd), declared)
+        .or_else(|_| local_at("workspace.current", None, declared));
     match located {
         Ok(workspace) => {
             record("ready", host);
@@ -454,14 +456,14 @@ fn start_context(root: &Path, host: &str, cwd: &str) -> String {
     }
 }
 /// The prompt-time answer of every host: the block again only when the run was not ready yet or
-/// the current workspace changed since it was last given.
-fn prompt_context(root: &Path, host: &str) -> Option<String> {
+/// the current workspace changed since it was last given. `declared` as for [`start_context`].
+fn prompt_context(root: &Path, host: &str, declared: &str) -> Option<String> {
     let previous = status_file()
         .and_then(|path| fs::read(path).ok())
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .unwrap_or(json!({}));
     let ready = previous["state"] == "ready";
-    match local("workspace.current", None) {
+    match local_at("workspace.current", None, declared) {
         Ok(workspace) => {
             let context = (!ready || workspace["workspaceId"] != previous["workspaceId"])
                 .then(|| context_block(root, &workspace));
@@ -500,11 +502,20 @@ fn agy_hook() -> Option<String> {
     if !descends_from_run() {
         return None;
     }
+    // agy runs hooks in the plugin directory, so this process's own directory says nothing about
+    // the session: every request declares the payload's `cwd`, and without one nothing is guessed.
+    let cwd = string(&payload, "cwd");
+    if cwd.is_empty() {
+        return (event == "SessionStart").then(|| {
+            record("unavailable", "agy");
+            UNAVAILABLE_CONTEXT.to_string()
+        });
+    }
     let root = bundle_root();
     if event == "SessionStart" {
-        Some(start_context(&root, "agy", &string(&payload, "cwd")))
+        Some(start_context(&root, "agy", &cwd, &cwd))
     } else {
-        prompt_context(&root, "agy")
+        prompt_context(&root, "agy", &cwd)
     }
 }
 /// agy's stub plugin is global, so any agy on the device — one started outside Coflux, or a
@@ -582,9 +593,17 @@ fn hook(host: &str) {
         // Explicit selections are independent of the host's original cwd.
     } else if event == "SessionStart" {
         // Both the full and the unavailable block go out raw on `SessionStart`.
-        println!("{}", start_context(&root, host, &string(&payload, "cwd")));
+        println!(
+            "{}",
+            start_context(
+                &root,
+                host,
+                &string(&payload, "cwd"),
+                &crate::gateway::caller_cwd()
+            )
+        );
     } else if event == "UserPromptSubmit" {
-        if let Some(context) = prompt_context(&root, host) {
+        if let Some(context) = prompt_context(&root, host, &crate::gateway::caller_cwd()) {
             println!(
                 "{}",
                 json!({"hookSpecificOutput":{"hookEventName":event,"additionalContext":context}})
