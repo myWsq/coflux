@@ -1,4 +1,4 @@
-//! Shell entry points for device-managed Claude Code and Codex integration.
+//! Shell entry points for device-managed Claude Code, Codex and agy (Antigravity CLI) integration.
 //!
 //! zsh/bash load a wrapper after user startup files; fish uses vendor configuration.
 //! Wrappers resolve `<COFLUX_HOME>/bin/coflux` on each invocation so existing shells

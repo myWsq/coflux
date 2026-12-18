@@ -45,3 +45,13 @@ if not functions -q codex
         end
     end
 end
+
+if not functions -q agy
+    function agy --description "Start agy with this device's Coflux integration"
+        if test -n "$COFLUX_HOME"; and test -x "$COFLUX_HOME/bin/coflux"
+            "$COFLUX_HOME/bin/coflux" agent run agy -- $argv
+        else
+            command agy $argv
+        end
+    end
+end
