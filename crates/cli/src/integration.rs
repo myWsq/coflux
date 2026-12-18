@@ -62,6 +62,18 @@ const CLAUDE_EVENTS: &[&str] = &[
 /// Codex events the managed integration hooks: session context, the agent session id and the
 /// session's end.
 const CODEX_EVENTS: &[&str] = &["SessionStart", "UserPromptSubmit", "SessionEnd"];
+/// agy loads hooks only from installed plugins, never for one session, so the launcher keeps a
+/// stub plugin in agy's global plugin directory. The stub holds no version-dependent content: its
+/// hook forwards to the bundle this run pinned in `COFLUX_AGENT_BUNDLE`, and answers `{}` (inject
+/// nothing) for an agy that `coflux agent run` did not launch.
+const AGY_PLUGIN_DIR: &str = ".gemini/config/plugins/coflux";
+/// Marks the stub directory as Coflux's own. agy does not read it; a directory without it belongs
+/// to someone else and is never written.
+const AGY_PLUGIN_MARKER: &str = ".coflux-managed";
+const AGY_HOOK_COMMAND: &str = r#"if [ -n "$COFLUX_AGENT_BUNDLE" ] && [ -x "$COFLUX_AGENT_BUNDLE/coflux" ]; then exec "$COFLUX_AGENT_BUNDLE/coflux" agent hook agy; else echo '{}'; fi"#;
+/// How many ancestors the agy hook walks looking for the run's agy (see [`descends_from_run`]).
+const AGY_ANCESTRY_DEPTH: usize = 32;
+const UNAVAILABLE_CONTEXT: &str = "<coflux-session>Coflux integration is unavailable. Run `coflux agent status` to inspect it; do not reuse old session coordinates.</coflux-session>";
 
 fn home() -> PathBuf {
     std::env::var_os("COFLUX_HOME")
@@ -90,8 +102,11 @@ fn private_dir(path: &Path) -> io::Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))
 }
 fn atomic_json(path: &Path, value: &Value) -> io::Result<()> {
+    atomic_write(path, &value.to_string())
+}
+fn atomic_write(path: &Path, content: &str) -> io::Result<()> {
     let temporary = path.with_extension(format!("{}.{}.tmp", std::process::id(), now()));
-    fs::write(&temporary, value.to_string())?;
+    fs::write(&temporary, content)?;
     let result = fs::rename(&temporary, path);
     let _ = fs::remove_file(&temporary);
     result
@@ -180,6 +195,71 @@ fn codex_args(root: &Path) -> Vec<String> {
             ]
         })
         .collect()
+}
+/// The stub plugin's files. agy parses `plugin.json` and `hooks.json` and may reject unknown
+/// keys, so they carry nothing beyond what agy reads; ownership lives in the marker file.
+fn agy_plugin_files() -> [(&'static str, String); 3] {
+    let handlers = json!([{"type":"command","command":AGY_HOOK_COMMAND,"timeout":8}]);
+    [
+        ("plugin.json", json!({"name":"coflux"}).to_string()),
+        (
+            "hooks.json",
+            json!({"coflux-session":{"SessionStart":handlers,"PreInvocation":handlers}})
+                .to_string(),
+        ),
+        (
+            AGY_PLUGIN_MARKER,
+            "Managed by Coflux (`coflux agent run agy`). Its hook stays silent outside Coflux; delete this directory to remove it.\n".to_string(),
+        ),
+    ]
+}
+/// Ensure `~/.gemini/config/plugins/coflux/` holds exactly the stub. A missing directory is
+/// written beside its final name and renamed into place, so agy never sees a half-written stub; a
+/// marked directory gets each differing file replaced atomically; anything else at that path (a
+/// directory without the marker, a symlink, a file) is not ours and is left untouched.
+fn ensure_agy_plugin() -> Result<(), String> {
+    let home = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .ok_or("HOME is not set")?;
+    let dir = PathBuf::from(home).join(AGY_PLUGIN_DIR);
+    let files = agy_plugin_files();
+    let ours = |dir: &Path| {
+        fs::symlink_metadata(dir).is_ok_and(|meta| meta.file_type().is_dir())
+            && fs::symlink_metadata(dir.join(AGY_PLUGIN_MARKER))
+                .is_ok_and(|meta| meta.file_type().is_file())
+    };
+    match fs::symlink_metadata(&dir) {
+        Ok(_) if ours(&dir) => {
+            for (name, content) in &files {
+                let path = dir.join(name);
+                if fs::read_to_string(&path).ok().as_ref() != Some(content) {
+                    atomic_write(&path, content).map_err(|e| e.to_string())?;
+                }
+            }
+            Ok(())
+        }
+        Ok(_) => Err(format!("{} is not managed by Coflux", dir.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let parent = dir.parent().ok_or("no plugin directory")?;
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            let temporary = parent.join(format!(".coflux-{}-{}", std::process::id(), now()));
+            let result = (|| -> io::Result<()> {
+                fs::create_dir(&temporary)?;
+                for (name, content) in &files {
+                    fs::write(temporary.join(name), content)?;
+                }
+                fs::rename(&temporary, &dir)
+            })();
+            let _ = fs::remove_dir_all(&temporary);
+            match result {
+                Ok(()) => Ok(()),
+                // Another launcher won the race and wrote the same stub.
+                Err(_) if ours(&dir) => Ok(()),
+                Err(error) => Err(error.to_string()),
+            }
+        }
+        Err(error) => Err(error.to_string()),
+    }
 }
 fn local(action: &str, path: Option<&str>) -> Result<Value, String> {
     local_at(action, path, &crate::gateway::caller_cwd())
@@ -302,6 +382,18 @@ fn session_context(
 }
 
 fn emit_context(root: &Path, workspace: &Value, host: &str, event: &str) {
+    let context = context_block(root, workspace);
+    if event == "SessionStart" {
+        println!("{context}");
+    } else if host == "claude" || host == "codex" {
+        println!(
+            "{}",
+            json!({"hookSpecificOutput":{"hookEventName":event,"additionalContext":context}})
+        );
+    }
+}
+/// Record the workspace on the run's status file and build the `<coflux-session>` block for it.
+fn context_block(root: &Path, workspace: &Value) -> String {
     let workspace_id = workspace["workspaceId"].as_str().unwrap_or_default();
     if let Some(path) = status_file() {
         if let Ok(bytes) = fs::read(&path) {
@@ -327,7 +419,7 @@ fn emit_context(root: &Path, workspace: &Value, host: &str, event: &str) {
         workspace_id,
         &env("COFLUX_TASK_ID"),
     );
-    let context = session_context(
+    session_context(
         root,
         &env("COFLUX_DEVICE_ID"),
         &env("COFLUX_PROJECT_ID"),
@@ -336,17 +428,140 @@ fn emit_context(root: &Path, workspace: &Value, host: &str, event: &str) {
         &env("COFLUX_SESSION_ID"),
         &handles,
         &selection,
-    );
-    if event == "SessionStart" {
-        println!("{context}");
-    } else if host == "claude" || host == "codex" {
-        println!(
-            "{}",
-            json!({"hookSpecificOutput":{"hookEventName":event,"additionalContext":context}})
-        );
+    )
+}
+/// The bundle this hook runs from: hooks always run `<bundle>/coflux`.
+fn bundle_root() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_owned))
+        .unwrap_or_default()
+}
+/// The session-start answer of every host: the block for the located workspace, or the one-line
+/// unavailable block.
+fn start_context(root: &Path, host: &str, cwd: &str) -> String {
+    let located =
+        local("workspace.locate", Some(cwd)).or_else(|_| local("workspace.current", None));
+    match located {
+        Ok(workspace) => {
+            record("ready", host);
+            context_block(root, &workspace)
+        }
+        Err(_) => {
+            record("unavailable", host);
+            UNAVAILABLE_CONTEXT.to_string()
+        }
     }
 }
+/// The prompt-time answer of every host: the block again only when the run was not ready yet or
+/// the current workspace changed since it was last given.
+fn prompt_context(root: &Path, host: &str) -> Option<String> {
+    let previous = status_file()
+        .and_then(|path| fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .unwrap_or(json!({}));
+    let ready = previous["state"] == "ready";
+    match local("workspace.current", None) {
+        Ok(workspace) => {
+            let context = (!ready || workspace["workspaceId"] != previous["workspaceId"])
+                .then(|| context_block(root, &workspace));
+            record("ready", host);
+            context
+        }
+        Err(_) => {
+            record("unavailable", host);
+            None
+        }
+    }
+}
+/// agy discards a hook result unless stdout is one JSON object of keys it knows: the block goes
+/// in as a system message step, and nothing to say is `{}`.
+fn agy_output(context: Option<String>) -> Value {
+    match context {
+        Some(text) => json!({"injectSteps":[{"systemMessage":{"systemMessage":text}}]}),
+        None => json!({}),
+    }
+}
+/// The agy hook (`SessionStart`, `PreInvocation`): what to inject, if anything. The payload is
+/// camelCase and omits zero-valued fields, so an absent `invocationNum` is the turn's first call.
+fn agy_hook() -> Option<String> {
+    if env("COFLUX_SESSION_ID").is_empty() {
+        return None;
+    }
+    let payload = crate::commands::read_stdin_json()?;
+    let event = string(&payload, "hookEventName");
+    let first_call =
+        payload["invocationNum"].is_null() || payload["invocationNum"].as_u64() == Some(0);
+    // `PreInvocation` runs before every model call of a turn: only the first one may cost a status
+    // read or a local API call.
+    if !(event == "SessionStart" || (event == "PreInvocation" && first_call)) {
+        return None;
+    }
+    if !descends_from_run() {
+        return None;
+    }
+    let root = bundle_root();
+    if event == "SessionStart" {
+        Some(start_context(&root, "agy", &string(&payload, "cwd")))
+    } else {
+        prompt_context(&root, "agy")
+    }
+}
+/// agy's stub plugin is global, so any agy on the device — one started outside Coflux, or a
+/// nested one in the same terminal that inherited this run's variables — runs the hook with the
+/// same environment. Only a hook descending from the agy this run's launcher exec'd into (the
+/// `pid` it recorded) may speak or touch the run's status; anything unreadable counts as no.
+fn descends_from_run() -> bool {
+    let Some(run) = status_file()
+        .and_then(|path| fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|status| status["pid"].as_u64())
+        .and_then(|pid| u32::try_from(pid).ok())
+        .filter(|pid| *pid > 1)
+    else {
+        return false;
+    };
+    let mut current = std::process::id();
+    for _ in 0..AGY_ANCESTRY_DEPTH {
+        match parent_pid(current) {
+            Some(parent) if parent == run => return true,
+            Some(parent) if parent > 1 => current = parent,
+            _ => return false,
+        }
+    }
+    false
+}
+#[cfg(target_os = "macos")]
+fn parent_pid(pid: u32) -> Option<u32> {
+    // SAFETY: `proc_bsdinfo` is plain integers and byte arrays; all zeroes is a valid value.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: the buffer is a properly sized, writable `proc_bsdinfo` for this flavor.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            size,
+        )
+    };
+    (written == size).then_some(info.pbi_ppid)
+}
+#[cfg(target_os = "linux")]
+fn parent_pid(pid: u32) -> Option<u32> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The command name may hold spaces and parentheses; the fields after its last `)` cannot.
+    let mut fields = stat[stat.rfind(')')? + 1..].split_whitespace();
+    fields.next()?; // state
+    fields.next()?.parse().ok()
+}
 fn hook(host: &str) {
+    // agy needs exactly one JSON line on every path, and none of the other hosts' machinery.
+    if host == "agy" {
+        println!("{}", agy_output(agy_hook()));
+        return;
+    }
     if env("COFLUX_SESSION_ID").is_empty() {
         return;
     }
@@ -355,10 +570,7 @@ fn hook(host: &str) {
         return;
     };
     let event = string(&payload, "hook_event_name");
-    let root = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_owned))
-        .unwrap_or_default();
+    let root = bundle_root();
     let event = event.as_str();
     // On PreToolUse the guard's deny decision is the only stdout (see `worktree_guard`).
     if host == "claude" {
@@ -369,32 +581,14 @@ fn hook(host: &str) {
     if host == "codex" && workspace::hook(&root, &payload) {
         // Explicit selections are independent of the host's original cwd.
     } else if event == "SessionStart" {
-        let located = local("workspace.locate", Some(&string(&payload, "cwd")))
-            .or_else(|_| local("workspace.current", None));
-        match located {
-            Ok(workspace) => {
-                record("ready", host);
-                emit_context(&root, &workspace, host, event);
-            }
-            Err(_) => {
-                record("unavailable", host);
-                println!("<coflux-session>Coflux integration is unavailable. Run `coflux agent status` to inspect it; do not reuse old session coordinates.</coflux-session>");
-            }
-        }
+        // Both the full and the unavailable block go out raw on `SessionStart`.
+        println!("{}", start_context(&root, host, &string(&payload, "cwd")));
     } else if event == "UserPromptSubmit" {
-        let previous = status_file()
-            .and_then(|path| fs::read(path).ok())
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .unwrap_or(json!({}));
-        let ready = previous["state"] == "ready";
-        match local("workspace.current", None) {
-            Ok(workspace) => {
-                if !ready || workspace["workspaceId"] != previous["workspaceId"] {
-                    emit_context(&root, &workspace, host, event);
-                }
-                record("ready", host);
-            }
-            Err(_) => record("unavailable", host),
+        if let Some(context) = prompt_context(&root, host) {
+            println!(
+                "{}",
+                json!({"hookSpecificOutput":{"hookEventName":event,"additionalContext":context}})
+            );
         }
     } else if event == "PostToolUse"
         && ["EnterWorktree", "ExitWorktree"].contains(&string(&payload, "tool_name").as_str())
@@ -420,12 +614,20 @@ fn hook(host: &str) {
     }
 }
 fn launch(host: &str, args: &[String]) -> Result<(), String> {
-    if !["claude", "codex"].contains(&host) {
-        return Err("Expected claude or codex".into());
+    if !["claude", "codex", "agy"].contains(&host) {
+        return Err("Expected claude, codex or agy".into());
     }
     let mut command = Command::new(host);
     if !env("COFLUX_SESSION_ID").is_empty() && env("COFLUX_AGENT_INTEGRATION") != "off" {
-        match prepare() {
+        // agy's stub plugin comes before the run exists: a stub that cannot be written leaves no
+        // `unconfirmed` run behind, exactly like a bundle that cannot be prepared.
+        let prepared = prepare().and_then(|root| {
+            if host == "agy" {
+                ensure_agy_plugin()?;
+            }
+            Ok(root)
+        });
+        match prepared {
             Ok(root) => {
                 let run = format!("{}-{}", std::process::id(), now());
                 // These variables belong only to the new agent and its hook descendants.
@@ -443,9 +645,10 @@ fn launch(host: &str, args: &[String]) -> Result<(), String> {
                     "PATH",
                     std::env::join_paths(paths).map_err(|e| e.to_string())?,
                 );
+                // agy takes no arguments: its hooks come from the stub plugin.
                 if host == "claude" {
                     command.arg("--plugin-dir").arg(&root);
-                } else {
+                } else if host == "codex" {
                     command.args(codex_args(&root));
                 }
                 eprintln!(
@@ -477,7 +680,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Some("run") => {
-            let host = args.get(1).ok_or("Expected claude or codex")?;
+            let host = args.get(1).ok_or("Expected claude, codex or agy")?;
             let mut rest = &args[2..];
             if rest.first().is_some_and(|a| a == "--") {
                 rest = &rest[1..];
@@ -487,7 +690,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some("hook") => {
             if let Some(host) = args
                 .get(1)
-                .filter(|h| ["claude", "codex"].contains(&h.as_str()))
+                .filter(|h| ["claude", "codex", "agy"].contains(&h.as_str()))
             {
                 hook(host);
             }
@@ -515,7 +718,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         _ => {
-            println!("coflux agent run <claude|codex> -- [agent arguments]\ncoflux agent prepare\ncoflux agent status\nSet COFLUX_AGENT_INTEGRATION=off to bypass automatic integration.");
+            println!("coflux agent run <claude|codex|agy> -- [agent arguments]\ncoflux agent prepare\ncoflux agent status\nSet COFLUX_AGENT_INTEGRATION=off to bypass automatic integration.");
             Ok(())
         }
     }
@@ -587,6 +790,16 @@ mod tests {
         assert!(lines.contains("Device handle: coflux:device:b6767697"), "{lines}");
         assert!(lines.contains("Workspace handle: coflux:workspace:3f2a1b7c"), "{lines}");
         assert_eq!(handle_lines("", "", "", ""), "", "一个坐标都没有就整块不印");
+    }
+
+    /// agy discards a hook result with any key it does not know, so these are the only two shapes.
+    #[test]
+    fn agy_output_is_an_empty_object_or_one_system_message_step() {
+        assert_eq!(agy_output(None).to_string(), "{}");
+        assert_eq!(
+            agy_output(Some("<coflux-session>\nx\n</coflux-session>".into())),
+            json!({"injectSteps":[{"systemMessage":{"systemMessage":"<coflux-session>\nx\n</coflux-session>"}}]})
+        );
     }
 
     /// Every block carries the secret reminder and the absolute path of the `coflux-secret`
