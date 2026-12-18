@@ -1,5 +1,5 @@
 //! Agent 进程探测（plan 073）：给定 PTY 会话根 pid，在其进程树内识别内置名单里的
-//! agent CLI（claude/codex）。三条匹配规则互补：进程名（comm）== 名单项；
+//! agent CLI（claude/codex/agy）。三条匹配规则互补：进程名（comm）== 名单项；
 //! basename(argv[0]) == 名单项；argv[0] 是解释器（node/bun 等）时 basename(argv[1])
 //! == 名单项——claude 可能以 node 包装运行，光看进程名会漏。
 //!
@@ -13,7 +13,7 @@ use coflux_protocol::wire;
 use crate::ports;
 
 /// 内置 agent 名单。加新名字 = 改这里 + 发版（worker 热升级可达，无需动 supervisor）。
-const AGENT_NAMES: &[&str] = &["claude", "codex"];
+const AGENT_NAMES: &[&str] = &["claude", "codex", "agy"];
 
 /// argv[0] 是这些解释器时才看 argv[1]（npm/脚本包装的 agent 常见形态）；
 /// 不无条件看 argv[1]，避免 `vim claude` 这类"参数恰好叫 claude"的误报。
@@ -282,6 +282,7 @@ mod tests {
             Some("claude")
         );
         assert_eq!(match_agent("codex", &[]), Some("codex"));
+        assert_eq!(match_agent("agy", &[]), Some("agy"));
         assert_eq!(match_agent("zsh", &["-zsh".to_string()]), None);
     }
 }

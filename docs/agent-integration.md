@@ -9,8 +9,8 @@ Worker-only hot upgrades do not replace the CLI or its integration.
 
 ## Launch and update
 
-Supported automatic shell entry points are zsh, bash and fish. `claude` and `codex`
-resolve the installed native CLI on every invocation. User functions take
+Supported automatic shell entry points are zsh, bash and fish. `claude`, `codex` and
+`agy` resolve the installed native CLI on every invocation. User functions take
 precedence. A self-referencing zsh/bash alias such as `alias codex='codex --yolo'`
 keeps its arguments and still reaches the integration; an alias pointing elsewhere
 bypasses it. In fish an alias is a function and therefore takes precedence. Custom
@@ -19,6 +19,7 @@ shells and dedicated launchers can use:
 ```sh
 coflux agent run claude -- --resume
 coflux agent run codex -- resume
+coflux agent run agy
 coflux agent status
 ```
 
@@ -75,6 +76,43 @@ workspace ownership, WorktreeRemove forgets the deleted worktree, and the manage
 worktree removal guidance remains enforced. These calls use the same local APIs as
 the account CLI's existing integration.
 
+### agy (Antigravity CLI)
+
+agy cannot load hooks for a single session: hooks come only from installed plugins.
+`coflux agent run agy` therefore keeps a small stub plugin at
+`~/.gemini/config/plugins/coflux/`, which agy discovers and enables without an
+install step. The stub holds `plugin.json` (`{"name":"coflux"}`), `hooks.json` and
+`.coflux-managed`, an ownership marker agy does not read. It contains nothing
+version-dependent: its single hook command runs
+`$COFLUX_AGENT_BUNDLE/coflux agent hook agy` when that variable names a bundle and
+otherwise prints `{}`, so an agy started outside Coflux sees no effect. A missing
+stub directory is written next to its final name and renamed into place; a marked
+directory has each differing file replaced atomically. A directory at that path
+without the marker, or a symlink, is treated as the user's: the launcher writes
+nothing, reports the integration as unavailable and starts agy without it. agy
+receives no extra command-line arguments.
+
+The hook answers two events. `SessionStart` locates the workspace from the payload's
+`cwd` and injects the full block, or the unavailable block. `PreInvocation` runs
+before every model call of a turn; only the turn's first call (`invocationNum` 0,
+or absent, since agy omits zero-valued fields) is considered, and it injects the
+block again only when the run is not yet ready or the workspace changed, as
+UserPromptSubmit does for the other hosts. Every later call answers `{}` before
+reading any file or calling the local API. Because agy runs hooks in the plugin
+directory rather than the session's, every local API request the hook makes
+declares the payload's `cwd` as its own; a payload without one gets `{}` (or the
+unavailable block on `SessionStart`). agy parses hook output strictly, so the
+hook always prints exactly one JSON object: `{}`, or the block as
+`{"injectSteps":[{"systemMessage":{"systemMessage":"…"}}]}`.
+
+Because the stub is global, every agy on the device runs the hook, including one
+started in the same terminal that inherited this run's variables. The hook
+therefore speaks only when it descends from the agy process this run's launcher
+became (the `pid` in the run-status file); any other caller, or an unreadable
+status file or process ancestry, gets `{}` and leaves the run untouched. Skills are
+reached through the absolute paths in the block, as for Codex profiles. No agent
+session id is relayed to Coflux for agy. The verified version is agy 1.6.0.
+
 ## Explicit workspace entry
 
 `coflux workspace enter <path>` is the host-independent terminal migration command.
@@ -108,16 +146,20 @@ has one implementation.
 ## Optional and bypassed use
 
 External terminals continue to use optional marketplace installation. Managed
-integration does not edit global agent settings. Old Codex plugin management is
-outside this mechanism and remains user-owned.
+integration does not edit global agent settings, with one exception: for agy it
+maintains the stub plugin directory `~/.gemini/config/plugins/coflux/` and writes
+nothing else under `~/.gemini`. Old Codex plugin management is outside this
+mechanism and remains user-owned.
 
 ```sh
 COFLUX_AGENT_INTEGRATION=off claude
 COFLUX_AGENT_INTEGRATION=off codex
+COFLUX_AGENT_INTEGRATION=off agy
 ```
 
 User-supplied native launch arguments are preserved. An explicit native executable
-path or `command claude` / `command codex` bypasses shell functions as usual.
+path or `command claude` / `command codex` / `command agy` bypasses shell functions
+as usual.
 
 ## Validation
 
