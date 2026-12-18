@@ -426,3 +426,20 @@ the wire protocol, release signing and the hot-upgrade path are untouched.
 - Manual acceptance by the owner: start agy in a Coflux terminal, ask for the
   workspace, check `coflux agent status`, the sidebar row and its state on
   desktop and on the Duo, and that agy in a plain terminal shows no injection.
+
+## Outcome
+
+- Status: APPROVE — 2026-12-18
+- Mode: subagent(opus), one work package, one revision round
+- Commits: `df8d2ff0..a1a9c6b5`
+- Premise probe: passed on agy 1.6.0 — a directory dropped into `~/.gemini/config/plugins/` is loaded and enabled without installation; hooks inherit the launching environment; the hook process is a direct child of `agy`. The payload carried `invocationNum: 0` explicitly.
+- Deviations:
+  - The hook declares the payload's `cwd` to the local API instead of its own working directory (added as T3b in the revision round). The brief missed that agy runs hooks in the plugin directory while the daemon resolves the effective workspace from the declared directory; the first real launch returned the workspace of `/Users/wsq`. After the fix a real launch from the repository returned the repository's workspace id.
+  - The stub check is chained after `prepare()` rather than written inside its `Ok` arm; the ordering constraint (before any run state or `COFLUX_AGENT_*` variable) holds.
+  - One small Rust unit test was added for the two allowed agy output shapes.
+- Verification run: zero-warning `cargo build`; `cargo test -p coflux-cli -p coflux-runtime` (60 + 357, with `COFLUX_HOME` and `COFLUX_SESSION_ID` unset — three `shell_integration` tests fail when the suite itself runs inside a Coflux terminal, on the baseline too); desktop typecheck and 615 tests; hook output shape (`{}` on every guarded path); foreign-directory launch (unavailable line, directory untouched); real `coflux agent run agy -- -p …` with the built CLI (correct workspace id, stub listed by `agy plugin list`).
+- Follow-ups:
+  - The full iOS build did not run: the local Xcode 27.3 has not completed first-launch setup (CoreSimulator out of date). `AgyMark.swift` typechecks alone against the iOS 27.3 simulator SDK; the two call sites and the look on the Duo are unverified.
+  - Not exercised by hand: the shell wrappers in a new Coflux terminal, the sidebar row and state for an agy terminal, and a long interactive session (re-injection after a workspace change, behaviour across agy compaction).
+  - The verification launches left a debug-build bundle under `~/.coflux/agent-integrations/` and the real stub at `~/.gemini/config/plugins/coflux/` on the owner's machine; the stub is inert outside a managed launch.
+  - Releasing (desktop `v*` and iOS `ios-<N>`) is not part of this plan.
