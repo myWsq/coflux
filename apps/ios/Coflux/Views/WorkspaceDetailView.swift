@@ -48,6 +48,9 @@ struct WorkspaceDetailView: View {
     /// The floating voice key's centre, in global coordinates: the dictation overlay's targets
     /// are drawn and hit-tested around it.
     @State private var voiceKeyCenter: CGPoint = .zero
+    /// The compose layer is on its way out (its blur fading, the keyboard falling): the voice
+    /// key comes back with the keyboard's fall, not after the layer is gone.
+    @State private var composeClosing = false
     /// The voice key as drawn: it follows `voiceKeyShown` on an animation of its own, because
     /// the compose layer comes up inside a transaction with animations disabled.
     @State private var voiceKeyVisible = false
@@ -185,6 +188,7 @@ struct WorkspaceDetailView: View {
                     placeholder: composerPlaceholder,
                     onSend: { sendDraft() },
                     onPhoto: { data, type in keySender.uploadImage(data: data, typeIdentifier: type, prefix: "photo") },
+                    onClosing: { composeClosing = true },
                     onDismiss: { setComposing(false) }
                 )
             }
@@ -759,14 +763,14 @@ struct WorkspaceDetailView: View {
         }
         // Under the confirm and error states the overlay takes the touches; a hold must not
         // start a second session over the one being confirmed.
-        .allowsHitTesting(voiceKeyShown && (voiceOrbMode == .rest || dictationStage == .listening))
+        .allowsHitTesting(voiceKeyShown && !composing && (voiceOrbMode == .rest || dictationStage == .listening))
         .accessibilityHidden(!voiceKeyShown || voiceOrbMode == .away)
     }
 
     /// The key shows whenever the page shows a terminal, except under the compose layer, a
     /// sheet or the floating sidebar.
     private var voiceKeyShown: Bool {
-        !members.isEmpty && !composing && !keyboardObscured
+        !members.isEmpty && (!composing || composeClosing) && !keyboardObscured
     }
 
     /// Where the key's centre goes inside the page's frame: on top of the dock, or of the tall
@@ -1220,6 +1224,7 @@ struct WorkspaceDetailView: View {
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) { composing = on }
+        composeClosing = false
         if !on, keyboardWasUp {
             keyboardWasUp = false
             showKeyboard()

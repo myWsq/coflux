@@ -818,6 +818,9 @@ struct TerminalComposeOverlay: View {
     let onSend: () -> Bool
     /// 相册 shortcut: the picked image is uploaded to the terminal.
     let onPhoto: (Data, String?) -> Void
+    /// The layer started to go: its blur fades and the keyboard begins to fall. `onDismiss`
+    /// follows once both are done.
+    var onClosing: () -> Void = {}
     let onDismiss: () -> Void
     @FocusState private var focused: Bool
     /// 自绘淡入淡出（呈现层动画已禁）：毛玻璃强度与卡片透明度同步渐变
@@ -941,6 +944,7 @@ struct TerminalComposeOverlay: View {
     /// 提前拆会把淡出中的模糊和下落中的键盘硬切掉——"结尾一卡"的根因（真机踩过）。
     private func fadeOutAndDismiss() {
         focused = false
+        onClosing()
         withAnimation(.easeIn(duration: 0.12)) { appeared = false }
         Task {
             try? await Task.sleep(for: .milliseconds(320))
