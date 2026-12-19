@@ -216,7 +216,11 @@ struct WorkspaceDetailView: View {
             // Pinned, top-aligned, while the compose layer is up: with the keyboard showing the
             // page's frame grows past the screen (620 → 797 pt on the outer display, seen in the
             // Duo's log) and everything bottom-aligned slid away under the keyboard.
-            .frame(width: frozenPageSize?.width, height: frozenPageSize?.height)
+            // Top-aligned, like the unpinned page: where the content runs into the vertical safe
+            // areas it reports itself 10 pt taller than the frame, and a centred pin moved the
+            // whole page up 5 pt until the pin let go, 0.45 s after the keyboard (the Duo's
+            // log, 2026-12-19: dock top 553 pinned, 558 at rest).
+            .frame(width: frozenPageSize?.width, height: frozenPageSize?.height, alignment: .top)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Theme.terminal)
             // 基座对系统键盘免疫（冻结）：键盘只属于叠在上面的成文层
@@ -766,13 +770,10 @@ struct WorkspaceDetailView: View {
     }
 
     /// Where the key's centre goes inside the page's frame: on top of the dock, or of the tall
-    /// layout's keyboard. Worked out from three quantities that hold still around the compose
-    /// layer — the page's height (the pinned one while it is pinned), the bottom safe area and
-    /// the dock's resting height — and from nothing measured on screen. Both a key hung from
-    /// the frame's bottom edge and one sat on the dock's measured top edge jumped: the frame
-    /// runs past the screen with the system keyboard, and the dock itself sits 5 pt higher
-    /// while the page is pinned, until the pin lets go 0.45 s after the keyboard (the Duo's
-    /// log, 2026-12-19: dock top 553 pinned, 558 at rest, with the same frame and insets).
+    /// layout's keyboard. Worked out from the page's height (the pinned one while it is
+    /// pinned), the bottom safe area and the dock's resting height, which hold still around
+    /// the compose layer; the frame's own bottom edge does not — it runs past the screen with
+    /// the system keyboard.
     private func voiceKeyPosition(in proxy: GeometryProxy) -> CGPoint {
         let height = frozenPageSize?.height ?? proxy.size.height
         let floor: CGFloat
