@@ -130,7 +130,8 @@ enum DictationStage: Equatable {
 ///   its name comes up.
 ///   It takes no touches (the finger is on the key, tracked by its gesture).
 /// - Confirm: lifted on the key with text. The transcript holds and can be tapped (edit in the
-///   compose layer); 取消 and 发送 stay where they were and 编辑 takes the key's place. Dictated
+///   compose layer); the arcs of 取消 and 发送 stay where they were, lit and named, and their
+///   bands take taps; 编辑 is a ring where the key was. Dictated
 ///   text always passes this gate before it reaches the terminal: recognition has no undo.
 /// - Error / permission: denied, no key configured, or a failure with nothing to show; a tap
 ///   anywhere dismisses.
@@ -184,14 +185,12 @@ struct DictationOverlay: View {
                     )
                 }
                 content(geometry)
-                if stage == .listening {
-                    boundary(.cancel, icon: "xmark", label: "取消", geometry: geometry)
-                    boundary(.send, icon: "arrow.up", label: "发送", geometry: geometry)
+                if stage == .listening || confirming {
+                    boundary(.cancel, icon: "xmark", label: "取消", geometry: geometry, action: onDiscard)
+                    boundary(.send, icon: "arrow.up", label: "发送", geometry: geometry, action: onSend)
                 }
                 if confirming {
-                    confirmButton("取消", icon: "xmark", role: .cancel, at: geometry.center(.cancel), action: onDiscard)
-                    confirmButton("发送", icon: "arrow.up", role: .send, at: geometry.center(.send), action: onSend)
-                    confirmButton("编辑", icon: "pencil", role: .edit, at: geometry.key, action: onEdit)
+                    editMark(at: geometry.key)
                 }
             }
             .animation(.spring(response: 0.32, dampingFraction: 0.72), value: zone)
@@ -332,13 +331,22 @@ struct DictationOverlay: View {
 
     // MARK: - Targets (listening)
 
-    /// A target while the finger is down: not a button but a boundary — a faint arc around the
-    /// key that fades out at both ends, with a small mark beyond it. Once the finger is past the
-    /// arc, the band beyond it fills with the target's colour, as a lit margin along the line,
-    /// and the target's name comes up in it. The arc lies exactly where the hit zone begins
+    /// A target: not a button but a boundary — a faint arc around the key that fades out at
+    /// both ends, with a small mark beyond it. The arc lies exactly where the hit zone begins
     /// (`Geometry.threshold`).
-    private func boundary(_ target: DictationZone, icon: String, label: String, geometry: DictationZone.Geometry) -> some View {
-        let active = zone == target
+    /// - While the finger is down: once it is past the arc, the band beyond it fills with the
+    ///   target's colour, as a lit margin along the line, and the target's name comes up in it.
+    /// - In the confirm state the same arcs stay, softly lit and named, and a tap anywhere in a
+    ///   band does what it says.
+    private func boundary(
+        _ target: DictationZone,
+        icon: String,
+        label: String,
+        geometry: DictationZone.Geometry,
+        action: @escaping () -> Void
+    ) -> some View {
+        let active = stage == .listening && zone == target
+        let lit = active || confirming
         let tint = tint(target)
         let inner = geometry.arc(target, radius: geometry.threshold)
         let depth: CGFloat = 96
@@ -359,92 +367,81 @@ struct DictationOverlay: View {
             startAngle: .radians(-span.upperBound),
             endAngle: .radians(-span.lowerBound)
         )
+        let band = Path { path in
+            guard let first = inner.first else { return }
+            path.move(to: first)
+            for point in inner.dropFirst() { path.addLine(to: point) }
+            for point in outer.reversed() { path.addLine(to: point) }
+            path.closeSubpath()
+        }
         return ZStack {
             // The lit margin beyond the line.
-            Path { path in
-                guard let first = inner.first else { return }
-                path.move(to: first)
-                for point in inner.dropFirst() { path.addLine(to: point) }
-                for point in outer.reversed() { path.addLine(to: point) }
-                path.closeSubpath()
-            }
-            .fill(
-                RadialGradient(
-                    colors: [tint.opacity(0.6), tint.opacity(0.18), tint.opacity(0)],
-                    center: keyPoint,
-                    startRadius: geometry.threshold,
-                    endRadius: geometry.threshold + depth
+            band
+                .fill(
+                    RadialGradient(
+                        colors: [tint.opacity(0.6), tint.opacity(0.18), tint.opacity(0)],
+                        center: keyPoint,
+                        startRadius: geometry.threshold,
+                        endRadius: geometry.threshold + depth
+                    )
                 )
-            )
-            .mask(Rectangle().fill(fade))
-            .blur(radius: 6)
-            .blendMode(.plusLighter)
-            .opacity(active ? 1 : 0)
+                .mask(Rectangle().fill(fade))
+                .blur(radius: 6)
+                .blendMode(.plusLighter)
+                .opacity(active ? 1 : (confirming ? 0.5 : 0))
             // The line itself.
             Path { path in
                 guard let first = inner.first else { return }
                 path.move(to: first)
                 for point in inner.dropFirst() { path.addLine(to: point) }
             }
-            .stroke(active ? tint : Theme.foreground.opacity(0.3), style: StrokeStyle(lineWidth: active ? 2.5 : 1.5, lineCap: .round))
+            .stroke(lit ? tint : Theme.foreground.opacity(0.3), style: StrokeStyle(lineWidth: active ? 2.5 : (confirming ? 2 : 1.5), lineCap: .round))
             .mask(Rectangle().fill(fade))
-            .shadow(color: active ? tint.opacity(0.9) : .clear, radius: 8)
+            .shadow(color: lit ? tint.opacity(active ? 0.9 : 0.5) : .clear, radius: 8)
             // The mark, and the name that comes up with the colour.
             VStack(spacing: 5) {
                 Image(systemName: icon)
-                    .font(.system(size: active ? 20 : 15, weight: .semibold))
-                if active {
+                    .font(.system(size: lit ? 20 : 15, weight: .semibold))
+                if lit {
                     Text(label)
                         .font(Theme.Fonts.label.weight(.semibold))
                         .fixedSize()
                         .transition(.opacity.combined(with: .scale(scale: 0.8)))
                 }
             }
-            .foregroundStyle(active ? (target == .send ? Theme.primary : Color.white) : Theme.mutedForeground.opacity(0.8))
+            .foregroundStyle(lit ? (target == .send ? Theme.primary : tint) : Theme.mutedForeground.opacity(0.8))
             .position(geometry.center(target))
         }
+        // The band is the whole tap target in the confirm state (the overlay takes no touches
+        // while the finger is down).
+        .contentShape(band)
+        .onTapGesture { if confirming { action() } }
+        .accessibilityElement()
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { if confirming { action() } }
         .transition(.opacity)
     }
 
-    // MARK: - Buttons (confirm)
+    // MARK: - Edit (confirm)
 
-    private enum ConfirmRole {
-        case cancel
-        case send
-        case edit
-    }
-
-    /// A real button of the confirm state. 发送 is the primary action (filled); 取消 and 编辑
-    /// are secondary. Not `.glassEffect(.interactive())`: its UIKit backing takes the taps.
-    private func confirmButton(
-        _ label: String,
-        icon: String,
-        role: ConfirmRole,
-        at center: CGPoint,
-        action: @escaping () -> Void
-    ) -> some View {
-        let diameter: CGFloat = 60
-        return Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: diameter * 0.36, weight: .semibold))
-                .foregroundStyle(
-                    role == .send ? Theme.primaryForeground : (role == .cancel ? Theme.destructive : Theme.foreground)
-                )
-                .frame(width: diameter, height: diameter)
-                .background(Circle().fill(role == .send ? Theme.primary : Theme.accentSurface))
-                .overlay(Circle().strokeBorder(role == .send ? Color.clear : Theme.border, lineWidth: 1))
-                .overlay(alignment: .top) {
-                    Text(label)
-                        .font(Theme.Fonts.meta.weight(.semibold))
-                        .foregroundStyle(Theme.mutedForeground)
-                        .fixedSize()
-                        .offset(y: -24)
-                }
-                // The label is part of the button: a tap on the word works like one on the circle.
-                .contentShape(Circle().inset(by: -14))
+    /// 编辑, where the key was: a ring in the arcs' line, not a filled button. The transcript
+    /// itself opens the editor too.
+    private func editMark(at center: CGPoint) -> some View {
+        Button(action: onEdit) {
+            VStack(spacing: 3) {
+                Image(systemName: "pencil")
+                    .font(.system(size: 17, weight: .semibold))
+                Text("编辑")
+                    .font(Theme.Fonts.meta.weight(.semibold))
+                    .fixedSize()
+            }
+            .foregroundStyle(Theme.foreground)
+            .frame(width: 64, height: 64)
+            .overlay(Circle().strokeBorder(Theme.foreground.opacity(0.35), lineWidth: 1.5))
+            .contentShape(Circle().inset(by: -8))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(label)
         .position(center)
         .transition(.scale(scale: 0.6).combined(with: .opacity))
     }

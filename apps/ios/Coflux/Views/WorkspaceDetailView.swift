@@ -246,7 +246,12 @@ struct WorkspaceDetailView: View {
             // The voice key, over the dictation overlay: the overlay spreads out beneath it
             // while the finger stays on this one view. Always mounted and only ever hidden —
             // an `if` here would tear the pressed view down and end the hold.
-            .overlay(alignment: .bottomTrailing) { voiceKey }
+            .overlay {
+                GeometryReader { proxy in
+                    voiceKey
+                        .position(voiceKeyPosition(in: proxy))
+                }
+            }
             // 按钮几何真相源：蒙层就铺在这个框里，按钮由 DictationZone.Geometry 从语音键圆心和这个框
             // 推出，命中判定（全局坐标）与蒙层绘制（对齐自身）同源
             .onGeometryChange(for: CGRect.self) { proxy in
@@ -755,8 +760,6 @@ struct WorkspaceDetailView: View {
                 voiceKeyVisible = shown
             }
         }
-        .padding(.trailing, VoiceKey.sideMargin)
-        .padding(.bottom, voiceKeyLift + VoiceKey.bottomMargin)
         // Under the confirm and error states the overlay takes the touches; a hold must not
         // start a second session over the one being confirmed.
         .allowsHitTesting(voiceKeyShown && (voiceOrbMode == .rest || dictationStage == .listening))
@@ -769,13 +772,24 @@ struct WorkspaceDetailView: View {
         !members.isEmpty && !composing && !keyboardObscured
     }
 
-    /// What lies between the page's bottom edge and the key: the dock, or the tall layout's
-    /// keyboard. Measured in the page's own frame (`dictationBounds`), which the dock runs past
-    /// at the bottom where the bars are on the rail.
-    private var voiceKeyLift: CGFloat {
-        if layout == .tall { return keyboardOverlap }
-        guard dockTop > 0, dictationBounds.height > 0 else { return restingDockHeight }
-        return max(0, dictationBounds.maxY - dockTop)
+    /// Where the key's centre goes inside the page's frame. Measured from the frame's top, to
+    /// the things the key sits on — the dock's top edge, or the tall keyboard's — and never
+    /// from the frame's bottom: around the compose layer the frame runs past the screen with
+    /// the system keyboard and comes back a moment after it, and a key hung from its bottom
+    /// edge rose and sank with it (seen on the Duo, 2026-12-19).
+    private func voiceKeyPosition(in proxy: GeometryProxy) -> CGPoint {
+        let floor: CGFloat
+        if layout == .tall {
+            floor = (frozenPageSize?.height ?? proxy.size.height) - keyboardOverlap
+        } else if dockTop > 0 {
+            floor = dockTop - proxy.frame(in: .global).minY
+        } else {
+            floor = (frozenPageSize?.height ?? proxy.size.height) - restingDockHeight
+        }
+        return CGPoint(
+            x: proxy.size.width - VoiceKey.sideMargin - VoiceKey.diameter / 2,
+            y: floor - VoiceKey.bottomMargin - VoiceKey.diameter / 2
+        )
     }
 
     private var voiceOrbMode: VoiceOrbMode {
