@@ -74,7 +74,7 @@ struct VoiceKey: View {
 
 /// The fluid orb: a blob of flowing gradient with a glow behind it. Pure drawing, no touches.
 ///
-/// - Rest: translucent, a slow flow and a faint breath.
+/// - Rest: black glass with green light flowing through it, translucent, a faint breath.
 /// - Listening: it grows, its edge swells with the microphone's level and its glow widens; over
 ///   取消 it turns red and leans that way, over 发送 it turns white and leans that way.
 /// - Finalizing: it settles back, calm, while the final text arrives.
@@ -137,14 +137,14 @@ struct VoiceOrb: View {
 
     private var opacity: Double {
         switch mode {
-        case .rest: pressed ? 1 : 0.5
+        case .rest: pressed ? 1 : 0.72
         case .listening, .finalizing: 1
         case .away: 0
         }
     }
 
     private func orb(_ frame: OrbDynamics.Frame) -> some View {
-        let palette = OrbPalette.blend(cancel: frame.cancel, send: frame.send, calm: frame.calm)
+        let palette = OrbPalette.blend(rest: frame.rest, cancel: frame.cancel, send: frame.send, calm: frame.calm)
         let blob = OrbBlob(time: frame.flow, amplitude: frame.amplitude)
         return ZStack {
             // The glow: the same blob, blurred and wider the louder the voice.
@@ -159,7 +159,8 @@ struct VoiceOrb: View {
             blob
                 .fill(
                     RadialGradient(
-                        colors: [.white.opacity(0.42), .white.opacity(0)],
+                        // Dimmer at rest: a white sheen would grey the dark orb.
+                        colors: [.white.opacity(0.42 - 0.3 * frame.rest), .white.opacity(0)],
                         center: UnitPoint(x: 0.34, y: 0.24),
                         startRadius: 0,
                         endRadius: VoiceKey.diameter * 0.55
@@ -167,7 +168,7 @@ struct VoiceOrb: View {
                 )
                 .blendMode(.plusLighter)
             blob
-                .stroke(.white.opacity(0.28), lineWidth: 0.8)
+                .stroke(palette.rim, lineWidth: 0.8 + 0.5 * frame.rest)
             Image(systemName: glyph)
                 .font(.system(size: 21, weight: .semibold))
                 .foregroundStyle(palette.glyph)
@@ -227,6 +228,8 @@ private final class OrbDynamics {
         var cancel: Double
         var send: Double
         var calm: Double
+        /// How far the orb is in its resting look: dark, with green light running through it.
+        var rest: Double
     }
 
     private var last: Date?
@@ -235,6 +238,7 @@ private final class OrbDynamics {
     private var cancel = 0.0
     private var send = 0.0
     private var calm = 0.0
+    private var rest = 1.0
 
     func advance(to date: Date, level target: Double, mode: VoiceOrbMode, still: Bool) -> Frame {
         // A long gap (the timeline was paused) is one frame, not a leap.
@@ -254,19 +258,22 @@ private final class OrbDynamics {
         cancel = ease(cancel, toward: zone == .cancel ? 1 : 0, rate: 12, elapsed: elapsed)
         send = ease(send, toward: zone == .send ? 1 : 0, rate: 12, elapsed: elapsed)
         calm = ease(calm, toward: mode == .finalizing ? 1 : 0, rate: 8, elapsed: elapsed)
+        let resting = mode == .rest || mode == .away
+        rest = ease(rest, toward: resting ? 1 : 0, rate: 9, elapsed: elapsed)
         if still {
             // Reduce Motion: no flow, and the values land at once.
             level = target
             cancel = zone == .cancel ? 1 : 0
             send = zone == .send ? 1 : 0
             calm = mode == .finalizing ? 1 : 0
+            rest = resting ? 1 : 0
         } else {
             flow += elapsed * (listening ? 1.5 + 2.2 * level : 0.55)
         }
 
         let breath = listening ? 0 : 0.012 * sin(flow * 1.6)
         let amplitude = listening ? 0.05 + 0.15 * level : 0.035 + breath
-        return Frame(flow: flow, level: level, amplitude: amplitude, cancel: cancel, send: send, calm: calm)
+        return Frame(flow: flow, level: level, amplitude: amplitude, cancel: cancel, send: send, calm: calm, rest: rest)
     }
 
     /// Exponential approach, independent of the frame rate.
@@ -275,13 +282,17 @@ private final class OrbDynamics {
     }
 }
 
-/// The orb's colours for one frame: the recording oranges, turned toward 取消's reds, 发送's
-/// whites or the waiting state's greys by the amounts the dynamics give.
+/// The orb's colours for one frame: the recording oranges, turned toward the resting black and
+/// green, 取消's reds, 发送's whites or the waiting state's greys by the amounts the dynamics
+/// give.
 private struct OrbPalette {
     /// Nine colours for the mesh, the glow behind it and the glyph on it.
     var stops: [RGB]
     var glowColor: RGB
     var glyphColor: RGB
+    /// The outline's colour and opacity.
+    var rimColor: RGB
+    var rimOpacity: Double
 
     struct RGB {
         var red: Double
@@ -307,6 +318,7 @@ private struct OrbPalette {
 
     var glow: Color { glowColor.color }
     var glyph: Color { glyphColor.color }
+    var rim: Color { rimColor.color.opacity(rimOpacity) }
 
     /// `Theme.microphone` and its neighbours: amber, coral and a touch of magenta.
     private static let voice = OrbPalette(
@@ -316,7 +328,22 @@ private struct OrbPalette {
             RGB(0.96, 0.42, 0.10), RGB(0.94, 0.26, 0.42), RGB(0.78, 0.24, 0.06),
         ],
         glowColor: RGB(1.00, 0.62, 0.04),
-        glyphColor: RGB(1, 1, 1)
+        glyphColor: RGB(1, 1, 1),
+        rimColor: RGB(1, 1, 1),
+        rimOpacity: 0.28
+    )
+
+    /// At rest: black glass with green light folding through it, and a green rim.
+    private static let rest = OrbPalette(
+        stops: [
+            RGB(0.02, 0.04, 0.03), RGB(0.03, 0.30, 0.16), RGB(0.01, 0.03, 0.02),
+            RGB(0.05, 0.62, 0.32), RGB(0.02, 0.07, 0.05), RGB(0.16, 1.00, 0.52),
+            RGB(0.01, 0.03, 0.02), RGB(0.04, 0.42, 0.22), RGB(0.02, 0.05, 0.04),
+        ],
+        glowColor: RGB(0.10, 0.95, 0.48),
+        glyphColor: RGB(0.62, 1.00, 0.78),
+        rimColor: RGB(0.20, 1.00, 0.55),
+        rimOpacity: 0.7
     )
 
     /// `Theme.destructive` and its neighbours.
@@ -327,7 +354,9 @@ private struct OrbPalette {
             RGB(0.70, 0.16, 0.26), RGB(0.92, 0.30, 0.46), RGB(0.52, 0.10, 0.20),
         ],
         glowColor: RGB(0.88, 0.36, 0.42),
-        glyphColor: RGB(1, 1, 1)
+        glyphColor: RGB(1, 1, 1),
+        rimColor: RGB(1, 1, 1),
+        rimOpacity: 0.28
     )
 
     /// `Theme.primary` and its neighbours: the send button's near-white, with cool shadows.
@@ -338,7 +367,9 @@ private struct OrbPalette {
             RGB(0.80, 0.84, 0.90), RGB(0.70, 0.76, 0.88), RGB(0.62, 0.68, 0.80),
         ],
         glowColor: RGB(0.93, 0.93, 0.92),
-        glyphColor: RGB(0.06, 0.06, 0.06)
+        glyphColor: RGB(0.06, 0.06, 0.06),
+        rimColor: RGB(1, 1, 1),
+        rimOpacity: 0.28
     )
 
     /// Waiting for the final text: the oranges, drained.
@@ -349,11 +380,16 @@ private struct OrbPalette {
             RGB(0.44, 0.36, 0.28), RGB(0.42, 0.32, 0.36), RGB(0.32, 0.26, 0.22),
         ],
         glowColor: RGB(0.62, 0.50, 0.34),
-        glyphColor: RGB(1, 1, 1)
+        glyphColor: RGB(1, 1, 1),
+        rimColor: RGB(1, 1, 1),
+        rimOpacity: 0.28
     )
 
-    static func blend(cancel: Double, send: Double, calm: Double) -> OrbPalette {
-        voice.mixed(with: Self.calm, by: calm).mixed(with: Self.cancel, by: cancel).mixed(with: Self.send, by: send)
+    static func blend(rest: Double, cancel: Double, send: Double, calm: Double) -> OrbPalette {
+        voice.mixed(with: Self.rest, by: rest)
+            .mixed(with: Self.calm, by: calm)
+            .mixed(with: Self.cancel, by: cancel)
+            .mixed(with: Self.send, by: send)
     }
 
     private func mixed(with other: OrbPalette, by amount: Double) -> OrbPalette {
@@ -361,7 +397,9 @@ private struct OrbPalette {
         return OrbPalette(
             stops: zip(stops, other.stops).map { $0.mixed(with: $1, by: amount) },
             glowColor: glowColor.mixed(with: other.glowColor, by: amount),
-            glyphColor: glyphColor.mixed(with: other.glyphColor, by: amount)
+            glyphColor: glyphColor.mixed(with: other.glyphColor, by: amount),
+            rimColor: rimColor.mixed(with: other.rimColor, by: amount),
+            rimOpacity: rimOpacity + (other.rimOpacity - rimOpacity) * amount
         )
     }
 
