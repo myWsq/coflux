@@ -419,7 +419,8 @@ fn program_presence_state(record: &ProgramStatus) -> &'static str {
 }
 
 /// The agent name for a record: the program's own `app`, sanitised (control characters dropped,
-/// clamped on a character boundary, `claude-code` read as `claude`); without one, the name
+/// clamped on a character boundary, `claude-code` read as `claude`, and `antigravity` read as
+/// `agy`, the name process detection and every client use); without one, the name
 /// process detection found, else a generic one.
 fn program_agent(app: &str, detected: &str) -> String {
     let mut name: String = app.chars().filter(|c| !c.is_control()).collect();
@@ -433,6 +434,9 @@ fn program_agent(app: &str, detected: &str) -> String {
     let name = name.trim();
     if name == "claude-code" {
         return "claude".into();
+    }
+    if name == "antigravity" {
+        return "agy".into();
     }
     if !name.is_empty() {
         return name.to_string();
@@ -817,6 +821,12 @@ mod tests {
             (
                 record(ProgramState::Working, None, "claude-code", ""),
                 "claude",
+                "active",
+                "",
+            ),
+            (
+                record(ProgramState::Working, None, "antigravity", ""),
+                "agy",
                 "active",
                 "",
             ),

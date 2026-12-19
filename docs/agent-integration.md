@@ -13,8 +13,11 @@ Supported automatic shell entry points are zsh, bash and fish. `claude`, `codex`
 `agy` resolve the installed native CLI on every invocation. User functions take
 precedence. A self-referencing zsh/bash alias such as `alias codex='codex --yolo'`
 keeps its arguments and still reaches the integration; an alias pointing elsewhere
-bypasses it. In fish an alias is a function and therefore takes precedence. Custom
-shells and dedicated launchers can use:
+bypasses it. fish follows the same rule even though its alias is a function: a
+self-referencing alias, whether saved as a function file or defined in
+`config.fish`, keeps its arguments and reaches the integration, while any other
+function of that name takes precedence. Custom shells and dedicated launchers can
+use:
 
 ```sh
 coflux agent run claude -- --resume
@@ -112,6 +115,9 @@ became (the `pid` in the run-status file); any other caller, or an unreadable
 status file or process ancestry, gets `{}` and leaves the run untouched. Skills are
 reached through the absolute paths in the block, as for Codex profiles. No agent
 session id is relayed to Coflux for agy. The verified version is agy 1.6.0.
+
+agy reports itself over OSC 7501 as `antigravity` (observed on agy 1.6.1); the
+runtime reads that name as `agy`, the name process detection and every client use.
 
 ## Explicit workspace entry
 
