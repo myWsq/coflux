@@ -57,6 +57,25 @@ enum DictationZone: Equatable {
             }
         }
 
+        /// The distance from the key at which a target begins: its boundary is drawn here, and
+        /// a finger beyond it (inside the target's wedge) is on the target.
+        var threshold: CGFloat { reach - diameter / 2 - diameter * 0.36 }
+
+        /// The angles a target's wedge spans, counter-clockwise from the trailing direction.
+        func span(_ zone: DictationZone) -> ClosedRange<Double>? {
+            angle(zone).map { ($0 - Self.wedge)...($0 + Self.wedge) }
+        }
+
+        /// Points along a target's wedge at `radius` from the key, from one side to the other.
+        func arc(_ zone: DictationZone, radius: CGFloat) -> [CGPoint] {
+            guard let span = span(zone) else { return [] }
+            let steps = 40
+            return (0...steps).map { step in
+                let angle = span.lowerBound + (span.upperBound - span.lowerBound) * Double(step) / Double(steps)
+                return CGPoint(x: key.x + cos(angle) * radius, y: key.y - sin(angle) * radius)
+            }
+        }
+
         /// The unit vector from the key toward a target, in screen coordinates (y grows down).
         func direction(_ zone: DictationZone) -> CGVector {
             guard let angle = angle(zone) else { return .zero }
@@ -78,7 +97,7 @@ enum DictationZone: Equatable {
             let dx = point.x - key.x
             let dy = point.y - key.y
             let distance = (dx * dx + dy * dy).squareRoot()
-            guard distance >= reach - diameter / 2 - diameter * 0.36 else { return .none }
+            guard distance >= threshold else { return .none }
             let angle = atan2(-dy, dx)
             for zone in [DictationZone.cancel, .send] {
                 guard let target = self.angle(zone) else { continue }
@@ -107,7 +126,8 @@ enum DictationStage: Equatable {
 /// out from the floating voice key once a hold begins, and lies under the key — the key is the
 /// page's own view and keeps the finger.
 /// - Listening: the orb's glow over a dimmed page, the transcript, and 取消 / 发送 around the
-///   key; the one under the finger grows and lights, and a beam of the orb's light reaches it.
+///   key as two faint arcs; past an arc, the band beyond it fills with the target's colour and
+///   its name comes up.
 ///   It takes no touches (the finger is on the key, tracked by its gesture).
 /// - Confirm: lifted on the key with text. The transcript holds and can be tapped (edit in the
 ///   compose layer); 取消 and 发送 stay where they were and 编辑 takes the key's place. Dictated
@@ -165,9 +185,8 @@ struct DictationOverlay: View {
                 }
                 content(geometry)
                 if stage == .listening {
-                    beam(geometry)
-                    target(.cancel, icon: "xmark", label: "取消", geometry: geometry)
-                    target(.send, icon: "arrow.up", label: "发送", geometry: geometry)
+                    boundary(.cancel, icon: "xmark", label: "取消", geometry: geometry)
+                    boundary(.send, icon: "arrow.up", label: "发送", geometry: geometry)
                 }
                 if confirming {
                     confirmButton("取消", icon: "xmark", role: .cancel, at: geometry.center(.cancel), action: onDiscard)
@@ -313,50 +332,78 @@ struct DictationOverlay: View {
 
     // MARK: - Targets (listening)
 
-    /// The orb's light reaching for the target under the finger.
-    @ViewBuilder
-    private func beam(_ geometry: DictationZone.Geometry) -> some View {
-        if zone != .none {
-            let end = geometry.center(zone)
-            Path { path in
-                path.move(to: geometry.key)
-                path.addLine(to: end)
-            }
-            .stroke(
-                LinearGradient(
-                    colors: [tint(zone).opacity(0.55), tint(zone).opacity(0.05)],
-                    startPoint: UnitPoint(x: geometry.key.x / max(geometry.area.width, 1), y: geometry.key.y / max(geometry.area.height, 1)),
-                    endPoint: UnitPoint(x: end.x / max(geometry.area.width, 1), y: end.y / max(geometry.area.height, 1))
-                ),
-                style: StrokeStyle(lineWidth: 30, lineCap: .round)
-            )
-            .blur(radius: 12)
-            .blendMode(.plusLighter)
-            .transition(.opacity)
-        }
-    }
-
-    /// A target while the finger is down: a quiet mark until the finger is on it.
-    private func target(_ target: DictationZone, icon: String, label: String, geometry: DictationZone.Geometry) -> some View {
+    /// A target while the finger is down: not a button but a boundary — a faint arc around the
+    /// key that fades out at both ends, with a small mark beyond it. Once the finger is past the
+    /// arc, the band beyond it fills with the target's colour, as a lit margin along the line,
+    /// and the target's name comes up in it. The arc lies exactly where the hit zone begins
+    /// (`Geometry.threshold`).
+    private func boundary(_ target: DictationZone, icon: String, label: String, geometry: DictationZone.Geometry) -> some View {
         let active = zone == target
         let tint = tint(target)
-        return Image(systemName: icon)
-            .font(.system(size: geometry.diameter * 0.36, weight: .semibold))
-            .foregroundStyle(active ? (target == .send ? Theme.primaryForeground : Color.white) : Theme.mutedForeground)
-            .frame(width: geometry.diameter, height: geometry.diameter)
-            .background(Circle().fill(active ? tint.opacity(target == .send ? 1 : 0.85) : Theme.accentSurface.opacity(0.7)))
-            .overlay(Circle().strokeBorder(active ? tint : Theme.border, lineWidth: 1))
-            .shadow(color: active ? tint.opacity(0.6) : .clear, radius: 16)
-            .scaleEffect(active ? 1.18 : 1)
-            .overlay(alignment: .top) {
-                Text(label)
-                    .font(Theme.Fonts.meta.weight(.semibold))
-                    .foregroundStyle(active ? tint : Theme.mutedForeground)
-                    .fixedSize()
-                    .offset(y: active ? -30 : -24)
+        let inner = geometry.arc(target, radius: geometry.threshold)
+        let depth: CGFloat = 96
+        let outer = geometry.arc(target, radius: geometry.threshold + depth)
+        let width = max(geometry.area.width, 1)
+        let height = max(geometry.area.height, 1)
+        let keyPoint = UnitPoint(x: geometry.key.x / width, y: geometry.key.y / height)
+        // SwiftUI measures angles clockwise on screen; the geometry counter-clockwise.
+        let span = geometry.span(target) ?? 0...0
+        let fade = AngularGradient(
+            stops: [
+                .init(color: .white.opacity(0), location: 0),
+                .init(color: .white, location: 0.3),
+                .init(color: .white, location: 0.7),
+                .init(color: .white.opacity(0), location: 1),
+            ],
+            center: keyPoint,
+            startAngle: .radians(-span.upperBound),
+            endAngle: .radians(-span.lowerBound)
+        )
+        return ZStack {
+            // The lit margin beyond the line.
+            Path { path in
+                guard let first = inner.first else { return }
+                path.move(to: first)
+                for point in inner.dropFirst() { path.addLine(to: point) }
+                for point in outer.reversed() { path.addLine(to: point) }
+                path.closeSubpath()
             }
+            .fill(
+                RadialGradient(
+                    colors: [tint.opacity(0.6), tint.opacity(0.18), tint.opacity(0)],
+                    center: keyPoint,
+                    startRadius: geometry.threshold,
+                    endRadius: geometry.threshold + depth
+                )
+            )
+            .mask(Rectangle().fill(fade))
+            .blur(radius: 6)
+            .blendMode(.plusLighter)
+            .opacity(active ? 1 : 0)
+            // The line itself.
+            Path { path in
+                guard let first = inner.first else { return }
+                path.move(to: first)
+                for point in inner.dropFirst() { path.addLine(to: point) }
+            }
+            .stroke(active ? tint : Theme.foreground.opacity(0.3), style: StrokeStyle(lineWidth: active ? 2.5 : 1.5, lineCap: .round))
+            .mask(Rectangle().fill(fade))
+            .shadow(color: active ? tint.opacity(0.9) : .clear, radius: 8)
+            // The mark, and the name that comes up with the colour.
+            VStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: active ? 20 : 15, weight: .semibold))
+                if active {
+                    Text(label)
+                        .font(Theme.Fonts.label.weight(.semibold))
+                        .fixedSize()
+                        .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                }
+            }
+            .foregroundStyle(active ? (target == .send ? Theme.primary : Color.white) : Theme.mutedForeground.opacity(0.8))
             .position(geometry.center(target))
-            .transition(.scale(scale: 0.4).combined(with: .opacity))
+        }
+        .transition(.opacity)
     }
 
     // MARK: - Buttons (confirm)

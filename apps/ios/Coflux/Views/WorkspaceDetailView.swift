@@ -48,6 +48,9 @@ struct WorkspaceDetailView: View {
     /// The floating voice key's centre, in global coordinates: the dictation overlay's targets
     /// are drawn and hit-tested around it.
     @State private var voiceKeyCenter: CGPoint = .zero
+    /// The voice key as drawn: it follows `voiceKeyShown` on an animation of its own, because
+    /// the compose layer comes up inside a transaction with animations disabled.
+    @State private var voiceKeyVisible = false
     /// The dock's top edge, in global coordinates: the voice key floats just above it.
     @State private var dockTop: CGFloat = 0
     /// 逐任务离底态（plan 056）：true = 在底部。未上报（无输出/未滚动）视为在底
@@ -743,10 +746,17 @@ struct WorkspaceDetailView: View {
         } action: { center in
             voiceKeyCenter = center
         }
+        // Going away it shrinks and fades; coming back it springs up.
+        .scaleEffect(voiceKeyVisible ? 1 : 0.3)
+        .blur(radius: voiceKeyVisible ? 0 : 6)
+        .opacity(voiceKeyVisible ? 1 : 0)
+        .onChange(of: voiceKeyShown, initial: true) { _, shown in
+            withAnimation(shown ? .spring(response: 0.36, dampingFraction: 0.66) : .easeIn(duration: 0.18)) {
+                voiceKeyVisible = shown
+            }
+        }
         .padding(.trailing, VoiceKey.sideMargin)
         .padding(.bottom, voiceKeyLift + VoiceKey.bottomMargin)
-        .opacity(voiceKeyShown ? 1 : 0)
-        .animation(.easeOut(duration: 0.15), value: voiceKeyShown)
         // Under the confirm and error states the overlay takes the touches; a hold must not
         // start a second session over the one being confirmed.
         .allowsHitTesting(voiceKeyShown && (voiceOrbMode == .rest || dictationStage == .listening))
