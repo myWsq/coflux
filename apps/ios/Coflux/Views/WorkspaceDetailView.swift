@@ -51,8 +51,6 @@ struct WorkspaceDetailView: View {
     /// The voice key as drawn: it follows `voiceKeyShown` on an animation of its own, because
     /// the compose layer comes up inside a transaction with animations disabled.
     @State private var voiceKeyVisible = false
-    /// The dock's top edge, in global coordinates: the voice key floats just above it.
-    @State private var dockTop: CGFloat = 0
     /// 逐任务离底态（plan 056）：true = 在底部。未上报（无输出/未滚动）视为在底
     @State private var atBottomByTask: [String: Bool] = [:]
     /// The dock's resting height (the key rows, never the notice bar): the terminal ends above
@@ -368,11 +366,6 @@ struct WorkspaceDetailView: View {
                 ZStack(alignment: .bottom) {
                     terminalColumn()
                     dock
-                        .onGeometryChange(for: CGFloat.self) { proxy in
-                            proxy.frame(in: .global).minY
-                        } action: { top in
-                            dockTop = top
-                        }
                 }
                 .padding(.top, barsOnRail ? Self.railTitleHeight : 0)
                 // With the bars on the rail the title row is the page's own: the name on the
@@ -772,19 +765,22 @@ struct WorkspaceDetailView: View {
         !members.isEmpty && !composing && !keyboardObscured
     }
 
-    /// Where the key's centre goes inside the page's frame. Measured from the frame's top, to
-    /// the things the key sits on — the dock's top edge, or the tall keyboard's — and never
-    /// from the frame's bottom: around the compose layer the frame runs past the screen with
-    /// the system keyboard and comes back a moment after it, and a key hung from its bottom
-    /// edge rose and sank with it (seen on the Duo, 2026-12-19).
+    /// Where the key's centre goes inside the page's frame: on top of the dock, or of the tall
+    /// layout's keyboard. Worked out from three quantities that hold still around the compose
+    /// layer — the page's height (the pinned one while it is pinned), the bottom safe area and
+    /// the dock's resting height — and from nothing measured on screen. Both a key hung from
+    /// the frame's bottom edge and one sat on the dock's measured top edge jumped: the frame
+    /// runs past the screen with the system keyboard, and the dock itself sits 5 pt higher
+    /// while the page is pinned, until the pin lets go 0.45 s after the keyboard (the Duo's
+    /// log, 2026-12-19: dock top 553 pinned, 558 at rest, with the same frame and insets).
     private func voiceKeyPosition(in proxy: GeometryProxy) -> CGPoint {
+        let height = frozenPageSize?.height ?? proxy.size.height
         let floor: CGFloat
         if layout == .tall {
-            floor = (frozenPageSize?.height ?? proxy.size.height) - keyboardOverlap
-        } else if dockTop > 0 {
-            floor = dockTop - proxy.frame(in: .global).minY
+            floor = height - keyboardOverlap
         } else {
-            floor = (frozenPageSize?.height ?? proxy.size.height) - restingDockHeight
+            // With the bars on the rail the dock runs down through the bottom safe area.
+            floor = height + (barsOnRail ? proxy.safeAreaInsets.bottom : 0) - restingDockHeight
         }
         return CGPoint(
             x: proxy.size.width - VoiceKey.sideMargin - VoiceKey.diameter / 2,
