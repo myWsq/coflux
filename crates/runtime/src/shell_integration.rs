@@ -4,7 +4,10 @@
 //! Wrappers resolve `<COFLUX_HOME>/bin/coflux` on each invocation so existing shells
 //! can launch updated integration. The native CLI pins immutable hooks and skill
 //! files for each agent. User functions keep precedence; a self-referencing alias
-//! (`alias codex='codex --yolo'`) expands into the wrapper with its arguments.
+//! (`alias codex='codex --yolo'`) expands into the wrapper with its arguments. fish
+//! follows the same rule: its `alias` defines a function, which the vendor file
+//! recognises and replaces with the wrapper carrying the alias's arguments, both at
+//! load and once more at the first prompt, after `config.fish` has run.
 //!
 //! Installations without the native CLI retain the legacy Claude plugin-directory
 //! fallback. Unknown shells can call `coflux agent run` explicitly. Templates are
@@ -367,7 +370,10 @@ mod tests {
         assert!(sourced[2].contains("claude.sh"));
 
         let fish = fs::read_to_string(root.join("fish-data/fish/vendor_conf.d/coflux.fish")).unwrap();
-        assert!(fish.contains("functions -q claude"), "已有 claude 函数时让位");
+        assert!(
+            fish.contains("functions -q $name"),
+            "an existing function of the agent's name is inspected before a wrapper is defined"
+        );
         assert!(fish.contains("--plugin-dir"));
 
         fs::remove_dir_all(&home).ok();
@@ -806,6 +812,115 @@ mod tests {
                 "go".to_string()
             ],
             "自引用别名要带着自己的参数进包装器，而不是绕过集成"
+        );
+
+        fs::remove_dir_all(&home).ok();
+    }
+
+    /// fish's `alias` defines a function, so the vendor file recognises a self-referencing one
+    /// itself: from an autoloaded functions file when it loads, and from config.fish (which runs
+    /// after it) at the first prompt. A fish without a terminal never draws a prompt, so each
+    /// command line that needs the second pass emits `fish_prompt` itself.
+    #[test]
+    fn fish_self_referencing_alias_reaches_the_wrapper_and_other_functions_win() {
+        let Some(fish) = find_shell("fish") else {
+            eprintln!("skipped: no fish on this machine");
+            return;
+        };
+        let home = test_home("fish-alias");
+        let home_str = home.to_str().unwrap();
+        write_files(home_str);
+        // One recorder serves as the native claude on PATH and as `<COFLUX_HOME>/bin/coflux`.
+        let bin = fake_claude(&home);
+        fs::copy(bin.join("claude"), bin.join("coflux")).unwrap();
+        let plugin = home.join("plugin");
+        fs::create_dir_all(&plugin).unwrap();
+        let config = home.join("config");
+        let functions = config.join("fish/functions");
+        fs::create_dir_all(&functions).unwrap();
+        let injection = plan("/usr/bin/fish", home_str, no_env).expect("fish is injected");
+        let xdg_data_dirs = injection.envs[0].1.clone();
+        let path = format!(
+            "{}:{}",
+            bin.to_string_lossy(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        // A cleared environment keeps the developer's COFLUX_* and XDG_* variables out, so fish
+        // reads and writes only under the temporary home.
+        let run = |coflux_home: bool, command: &str| -> String {
+            fs::remove_file(home.join("argv.txt")).ok();
+            let mut shell = Command::new(&fish);
+            shell
+                .args(["-c", command])
+                .env_clear()
+                .env("PATH", &path)
+                .env("HOME", home_str)
+                .env("TERM", "dumb")
+                .env("XDG_CONFIG_HOME", &config)
+                .env("XDG_DATA_DIRS", &xdg_data_dirs)
+                .env("COFLUX_CLAUDE_PLUGIN_DIR", &plugin)
+                .stdin(Stdio::null());
+            if coflux_home {
+                shell.env("COFLUX_HOME", home_str);
+            }
+            let output = shell.output().expect("start fish");
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+
+        // A self-referencing alias saved as a functions file, exactly as `alias --save` writes it.
+        fs::write(
+            functions.join("claude.fish"),
+            "function claude --description 'alias claude claude --flag \\'x $y\\''\n    command claude --flag 'x $y' $argv\nend\n",
+        )
+        .unwrap();
+        run(true, "claude go");
+        assert_eq!(
+            argv(&home),
+            vec!["agent", "run", "claude", "--", "--flag", "x $y", "go"],
+            "an autoloaded self-referencing alias launches through coflux with its arguments first"
+        );
+        fs::remove_file(functions.join("claude.fish")).unwrap();
+
+        // The same alias defined in config.fish replaces the wrapper defined at load; the pass at
+        // the first prompt puts the wrapper back, with the alias's arguments in every branch.
+        fs::write(
+            config.join("fish/config.fish"),
+            "alias claude 'claude --flag \\'x $y\\''\n",
+        )
+        .unwrap();
+        run(false, "emit fish_prompt; claude go");
+        assert_eq!(
+            argv(&home),
+            vec![
+                "--plugin-dir",
+                plugin.to_str().unwrap(),
+                "--flag",
+                "x $y",
+                "go",
+            ],
+            "an alias from config.fish reaches the integration with its arguments in order"
+        );
+
+        // Any other body wins, even one that calls `command claude` among other commands.
+        fs::write(
+            config.join("fish/config.fish"),
+            "function claude; command claude mine $argv; echo USER_FUNCTION; end\n",
+        )
+        .unwrap();
+        let stdout = run(true, "emit fish_prompt; claude go");
+        assert!(
+            stdout.contains("USER_FUNCTION"),
+            "the user's function must run: {stdout:?}"
+        );
+        assert_eq!(
+            argv(&home),
+            vec!["mine", "go"],
+            "a non-alias user function is left untouched at load and at the first prompt"
         );
 
         fs::remove_dir_all(&home).ok();
