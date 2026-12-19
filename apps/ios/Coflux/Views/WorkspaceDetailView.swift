@@ -462,7 +462,8 @@ struct WorkspaceDetailView: View {
     }
 
     /// The agent's mark: Clawd for claude (its state's pose, the error cross when it stopped on
-    /// an error), >_ for codex, an initial for another agent, the terminal symbol for a shell.
+    /// an error), >_ for codex, the Antigravity mark for agy, an initial for another agent, the
+    /// terminal symbol for a shell.
     @ViewBuilder
     private func avatarGlyph(_ task: Coflux_V1_Task, size: CGFloat) -> some View {
         let agent = task.status == .running ? client.agent(forTask: task) : nil
@@ -482,6 +483,10 @@ struct WorkspaceDetailView: View {
             Text(">_")
                 .font(.system(size: size * 0.62, weight: .bold, design: .monospaced))
                 .foregroundStyle(Theme.foreground)
+        case "agy":
+            AgyMark()
+                .fill(Theme.foreground)
+                .frame(width: size * 0.72, height: size * 0.72)
         case .some(let name) where !name.isEmpty:
             Text(String(name.prefix(1)).uppercased())
                 .font(.system(size: size * 0.72, weight: .bold))

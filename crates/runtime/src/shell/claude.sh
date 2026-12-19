@@ -1,5 +1,6 @@
-# Resolve the device CLI on every invocation, including in shells opened before an update.
-# The native launcher execs the host and pins its assets. Keep the original Claude directory
+# Wrap the agent hosts claude, codex and agy. Resolve the device CLI on every invocation,
+# including in shells opened before an update. The native launcher execs the host and pins its
+# assets. Keep the original Claude directory
 # fallback for installations without the native CLI.
 #
 # A user function keeps precedence. A same-name alias makes `name() {` a parse error, so the
@@ -40,6 +41,13 @@ __coflux_agent_function codex '
     "$COFLUX_HOME/bin/coflux" agent run codex -- "$@"
   else
     command codex "$@"
+  fi'
+
+__coflux_agent_function agy '
+  if [ -n "$COFLUX_HOME" ] && [ -x "$COFLUX_HOME/bin/coflux" ]; then
+    "$COFLUX_HOME/bin/coflux" agent run agy -- "$@"
+  else
+    command agy "$@"
   fi'
 
 unset -f __coflux_agent_function

@@ -260,3 +260,18 @@ If the Duo is not connected, build for `generic/platform=iOS` instead and say so
   - Everything visual is untuned on the device: the orb's size, rest opacity, growth, the ripple depth, the level range (`AudioCapture.levelFloor` / `levelCeiling`), the targets' reach and angles.
   - The rest animation runs at 30 frames a second for as long as the terminal page is open; lower it if it shows in battery use.
   - A sheet that comes up while a hold is in progress cancels the gesture without `onEnd` (as it did for the dock's key); the overlay then waits under the sheet.
+
+## Revisions
+
+After the first install the owner walked the build through on the Duo (2026-12-19) and asked for these, each installed and checked on the device in turn:
+
+1. 取消 / 发送 while the finger is down are no longer circles: each is a faint arc at the hit zone's boundary, fading at both ends; past it, the band beyond lights up in the target's colour and its name comes up. The beam toward the target went.
+2. The key leaves and returns with an animation (shrink and fade, spring back), and returns as the compose layer's keyboard starts to fall, not after the layer is gone.
+3. A 5 pt jump of the whole page 0.45 s after the compose layer's keyboard went away was found with a device probe and fixed: the page's pinned frame was centred while its content reports itself 10 pt taller than the frame; it is top-aligned now. This predates the plan. The key's position is derived from the page's height, the bottom safe area and the dock's resting height.
+4. The resting orb is black glass with green light and a green rim (rest opacity 0.72); while talking it turns to the recording orange as before.
+5. Dragging the key to any edge (a non-goal of the plan, asked for and then withdrawn the same evening: "不太好用") was built in `20e97e3d` and reverted in `0c3f629b`. Do not propose it again.
+6. The transcript has no card: the words stand on the dimmed page beside a thin fading line of the orb's colour, under a one-line status. The status names neither the recognition engine nor its context (the owner found it odd).
+7. Hints under the transcript while the finger is down: 松开确认 / 松开取消 / 松开发送. The longer how-to is gone.
+8. The confirm state has two capsule buttons where the key was — 取消 (outlined) and 发送 (filled) — instead of the arcs, which read as "slide here". There is no edit button: a tap on the words edits, as the status line says.
+
+Decisions D3 (one geometry for drawing and hit testing) and D2 (the gesture's view never moves) hold through all of these. Final commits: `c9a468ed..` the merge of `origin/main` on 2026-12-20.
