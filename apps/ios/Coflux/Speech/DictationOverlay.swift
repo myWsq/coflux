@@ -258,7 +258,7 @@ struct DictationOverlay: View {
         switch zone {
         case .cancel: "松开取消"
         case .send: "松开发送"
-        case .none: "松开编辑"
+        case .none: "松开确认"
         }
     }
 
