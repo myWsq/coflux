@@ -424,6 +424,9 @@ struct TerminalInputArea: View {
     /// Room kept free at the secret-request bar's trailing end: the page's voice key floats
     /// there, just above the dock.
     var noticeTrailingInset: CGFloat = 0
+    /// The tall layout's dock: the window is wide enough for ten columns, so the rows also
+    /// carry 1 2 3 (Claude's menus), 粘贴, ^R and ^L.
+    var wide = false
 
     private var sender: TerminalKeySender {
         TerminalKeySender(client: client, task: task)
@@ -485,8 +488,13 @@ struct TerminalInputArea: View {
         // sizing the keys from the dock's own measured width fed back into that width and spun
         // SwiftUI in an endless layout loop until the watchdog killed the app (seen on the Duo).
         return GeometryReader { proxy in
-            let column = max(0, (proxy.size.width - spacing * 6) / 7)
-            keyColumns(column: column, height: height, spacing: spacing)
+            let count: CGFloat = wide ? 10 : 7
+            let column = max(0, (proxy.size.width - spacing * (count - 1)) / count)
+            if wide {
+                wideKeyColumns(column: column, height: height, spacing: spacing)
+            } else {
+                keyColumns(column: column, height: height, spacing: spacing)
+            }
         }
         .frame(height: height * 2 + spacing)
     }
@@ -527,6 +535,70 @@ struct TerminalInputArea: View {
             }
             .frame(width: column)
         }
+    }
+
+    /// Ten columns for the tall layout (owner's call, 2026-12-20):
+    ///
+    ///     esc  tab  ⌨   /    1    2   3  ↑  ⌫  ⏎
+    ///     ^C   ^D   ⇧⇥  粘贴  ^R  ^L  ←  ↓  →  ⏎
+    private func wideKeyColumns(column: CGFloat, height: CGFloat, spacing: CGFloat) -> some View {
+        HStack(spacing: spacing) {
+            VStack(spacing: spacing) {
+                HStack(spacing: spacing) {
+                    terminalKeys {
+                        TerminalKey(sender: sender, label: "esc") { "\u{1b}" }
+                        TerminalKey(sender: sender, label: "tab") { "\t" }
+                    }
+                    composeKey(height: height)
+                        .frame(width: column)
+                    terminalKeys {
+                        SlashKey(sender: sender, commandsEnabled: commandsEnabled, onCommands: onCommands)
+                        TerminalKey(sender: sender, label: "1") { "1" }
+                        TerminalKey(sender: sender, label: "2") { "2" }
+                        TerminalKey(sender: sender, label: "3") { "3" }
+                        RepeatKey(sender: sender, label: "↑") { sender.arrowBytes("A") }
+                        RepeatKey(sender: sender, systemImage: "delete.left") { "\u{7f}" }
+                            .accessibilityLabel("删除")
+                    }
+                }
+                HStack(spacing: spacing) {
+                    terminalKeys {
+                        TerminalKey(sender: sender, label: "^C", style: .destructive) { "\u{03}" }
+                        TerminalKey(sender: sender, label: "^D") { "\u{04}" }
+                        TerminalKey(sender: sender, label: "⇧⇥") { "\u{1b}[Z" }
+                            .accessibilityLabel("Shift Tab，切换模式")
+                        pasteKey(height: height)
+                        TerminalKey(sender: sender, label: "^R") { "\u{12}" }
+                        TerminalKey(sender: sender, label: "^L") { "\u{0c}" }
+                        RepeatKey(sender: sender, label: "←") { sender.arrowBytes("D") }
+                        RepeatKey(sender: sender, label: "↓") { sender.arrowBytes("B") }
+                        RepeatKey(sender: sender, label: "→") { sender.arrowBytes("C") }
+                    }
+                }
+            }
+            terminalKeys {
+                TerminalKey(sender: sender, systemImage: "return", style: .enter, height: height * 2 + spacing) { "\r" }
+                    .accessibilityLabel("回车")
+            }
+            .frame(width: column)
+        }
+    }
+
+    /// 粘贴: an image on the clipboard is uploaded, text is pasted (`TerminalKeySender.paste`).
+    private func pasteKey(height: CGFloat) -> some View {
+        let sender = sender
+        return Button {
+            let pasteboard = UIPasteboard.general
+            if pasteboard.hasImages || !pasteboard.hasStrings {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+            sender.paste()
+        } label: {
+            KeyCap(label: "粘贴", height: height)
+        }
+        .buttonStyle(KeyPressStyle())
+        .disabled(sender.uploading)
+        .accessibilityLabel("粘贴")
     }
 
     /// A `Group`, not a stack: its modifiers land on each key, so every key keeps an equal share

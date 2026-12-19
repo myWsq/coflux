@@ -115,6 +115,15 @@ struct FullTerminalKeyboard: View {
             }
         }
         .frame(height: height)
+        // A swipe down on this row puts the keyboard away, as a swipe up on the dock raised it.
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 24)
+                .onEnded { value in
+                    guard value.translation.height > 36,
+                          abs(value.translation.height) > abs(value.translation.width) else { return }
+                    onDismiss()
+                }
+        )
     }
 
     private func slot(_ span: CGFloat, unit: CGFloat, @ViewBuilder _ key: () -> some View) -> some View {
