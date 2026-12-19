@@ -216,7 +216,7 @@ struct DictationOverlay: View {
 
     // MARK: - Transcript
 
-    /// The engine badge, the transcript and the hint, in the part of the overlay the targets
+    /// The transcript with its status line, in the part of the overlay the targets
     /// leave free: above 发送 where the window is tall enough, otherwise beside it, above 取消.
     private func content(_ geometry: DictationZone.Geometry) -> some View {
         let size = geometry.area.size
@@ -234,12 +234,6 @@ struct DictationOverlay: View {
                     .foregroundStyle(Theme.destructive)
                     .multilineTextAlignment(.center)
             }
-            if !resting {
-                Text(hint)
-                    .font(Theme.Fonts.label.weight(.medium))
-                    .foregroundStyle(zone == .none ? Theme.mutedForeground : tint(zone))
-                    .contentTransition(.opacity)
-            }
             if resting {
                 Spacer(minLength: 12)
                 restingFooter
@@ -250,16 +244,6 @@ struct DictationOverlay: View {
         .padding(.leading, 16)
         .padding(.trailing, resting ? 16 : trailing)
         .padding(.bottom, resting ? 0 : max(0, size.height - floor))
-    }
-
-    private var hint: String {
-        if confirming { return "确认后发送" }
-        if stage == .finalizing { return session.isRefining ? "正在整理…" : "正在识别…" }
-        switch zone {
-        case .cancel: return "松开取消"
-        case .send: return "松开发送"
-        case .none: return "松开确认 · 滑到按钮直接执行"
-        }
     }
 
     private var scrim: some View {
@@ -352,7 +336,8 @@ struct DictationOverlay: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    /// The status line: what the overlay is doing, and which engine is listening.
+    /// The status line: what the overlay is doing. It names neither the engine nor the gesture
+    /// (owner's call, 2026-12-19: both read as noise).
     private var status: (text: String, detail: String?, tint: Color) {
         if confirming {
             switch session.result?.outcome {
@@ -362,9 +347,12 @@ struct DictationOverlay: View {
             case .off, nil: return ("识别结果", "点按文字可编辑", Theme.foreground)
             }
         }
+        if stage == .finalizing {
+            return (session.isRefining ? "正在整理…" : "正在识别…", nil, Theme.mutedForeground)
+        }
         switch session.phase {
-        case .active(let provider, let withContext):
-            return ("正在聆听", withContext ? "\(provider.shortName) · 带语境" : provider.shortName, Theme.microphone)
+        case .active:
+            return ("正在聆听", nil, Theme.microphone)
         case .connecting: return ("连接中…", nil, Theme.mutedForeground)
         case .unavailable: return ("语音输入不可用", nil, Theme.warning)
         case .permissionDenied, .failed: return ("正在聆听", nil, Theme.mutedForeground)
