@@ -227,8 +227,7 @@ struct DictationOverlay: View {
         let trailing = stacked ? 16 : size.width - (geometry.center(.send).x - geometry.diameter / 2) + 12
         return VStack(spacing: 16) {
             Spacer(minLength: 12)
-            engineBadge
-            bubble
+            if !resting { bubble }
             if confirming, let failedMessage {
                 Text(failedMessage)
                     .font(Theme.Fonts.meta)
@@ -274,16 +273,30 @@ struct DictationOverlay: View {
         .onTapGesture { if resting { onDiscard() } }
     }
 
-    /// 转写气泡：进行中纯展示；确认态可点，点进成文层编辑。
-    /// The header stays outside the edit button so the 看原文 / 看整理后 toggle is its own control
-    /// (plan 20261109-dictation-refine).
+    /// The transcript: no card and no field — the words stand on the dimmed page, beside a thin
+    /// line of the orb's light that fades out at both ends, as the targets' arcs do. A status
+    /// line sits above them. While listening it is display only; in the confirm state a tap on
+    /// the words opens the compose layer to edit them.
+    /// The status line stays outside the edit button so the 看原文 / 看整理后 toggle is its own
+    /// control (plan 20261109-dictation-refine).
     private var bubble: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                Text(header)
-                    .font(Theme.Fonts.meta)
-                    .foregroundStyle(Theme.mutedForeground)
+        let accent = confirming ? Theme.foreground.opacity(0.5) : tint(zone)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(status.tint)
+                    .frame(width: 6, height: 6)
+                    .shadow(color: status.tint.opacity(0.9), radius: 4)
+                Text(status.text)
+                    .font(Theme.Fonts.meta.weight(.semibold))
+                    .foregroundStyle(status.tint)
                     .lineLimit(1)
+                if let detail = status.detail {
+                    Text(detail)
+                        .font(Theme.Fonts.meta)
+                        .foregroundStyle(Theme.mutedForeground)
+                        .lineLimit(1)
+                }
                 Spacer(minLength: 0)
                 if confirming, session.result?.hasDistinctRefinement == true {
                     Button(session.showsOriginal ? "看整理后" : "看原文") {
@@ -303,10 +316,22 @@ struct DictationOverlay: View {
                 transcript
             }
         }
-        .padding(18)
-        .frame(maxWidth: 560)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 26))
-        .overlay(RoundedRectangle(cornerRadius: 26).strokeBorder(Theme.border, lineWidth: 1))
+        .padding(.leading, 16)
+        .padding(.vertical, 4)
+        .overlay(alignment: .leading) {
+            Capsule()
+                .fill(
+                    LinearGradient(
+                        colors: [accent.opacity(0), accent, accent, accent.opacity(0)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .frame(width: 2)
+                .shadow(color: accent.opacity(0.8), radius: 6)
+        }
+        .frame(maxWidth: 560, alignment: .leading)
+        .padding(.horizontal, 8)
     }
 
     /// While listening the live text; in the confirm state the version on screen (corrected or
@@ -314,18 +339,35 @@ struct DictationOverlay: View {
     private var transcript: some View {
         let shown = confirming ? session.shownText : session.displayText
         return Text(shown.isEmpty ? "请说话…" : shown)
-            .font(Theme.Fonts.transcript)
-            .foregroundStyle(session.isVolatile && !confirming ? Theme.mutedForeground : Theme.foreground)
+            .font(.title2.weight(.medium))
+            .foregroundStyle(
+                shown.isEmpty
+                    ? Theme.mutedForeground
+                    : (session.isVolatile && !confirming ? Theme.foreground.opacity(0.62) : Theme.foreground)
+            )
+            // The words lie straight on the blurred terminal: a soft shadow keeps them legible.
+            .shadow(color: .black.opacity(0.7), radius: 8)
+            .lineSpacing(4)
             .frame(maxWidth: .infinity, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private var header: String {
-        guard confirming else { return "正在聆听" }
-        switch session.result?.outcome {
-        case .refined: return session.showsOriginal ? "识别结果 · 原文" : "识别结果 · 已整理"
-        case .notRefined: return "识别结果 · 未整理"
-        case .off, nil: return "识别结果 · 点按文字可编辑"
+    /// The status line: what the overlay is doing, and which engine is listening.
+    private var status: (text: String, detail: String?, tint: Color) {
+        if confirming {
+            switch session.result?.outcome {
+            case .refined:
+                return (session.showsOriginal ? "原文" : "已整理", "点按文字可编辑", Theme.foreground)
+            case .notRefined: return ("未整理", "点按文字可编辑", Theme.foreground)
+            case .off, nil: return ("识别结果", "点按文字可编辑", Theme.foreground)
+            }
+        }
+        switch session.phase {
+        case .active(let provider, let withContext):
+            return ("正在聆听", withContext ? "\(provider.shortName) · 带语境" : provider.shortName, Theme.microphone)
+        case .connecting: return ("连接中…", nil, Theme.mutedForeground)
+        case .unavailable: return ("语音输入不可用", nil, Theme.warning)
+        case .permissionDenied, .failed: return ("正在聆听", nil, Theme.mutedForeground)
         }
     }
 
@@ -444,30 +486,6 @@ struct DictationOverlay: View {
         .buttonStyle(.plain)
         .position(center)
         .transition(.scale(scale: 0.6).combined(with: .opacity))
-    }
-
-    @ViewBuilder
-    private var engineBadge: some View {
-        switch session.phase {
-        case .active(let provider, let withContext):
-            badge(withContext ? "\(provider.shortName) · 带语境" : provider.shortName, tint: Theme.success)
-        case .connecting:
-            badge("连接中…", tint: Theme.mutedForeground)
-        case .unavailable:
-            // At rest the footer explains it; while the finger is down, say it up front.
-            if resting { EmptyView() } else { badge("语音输入不可用", tint: Theme.warning) }
-        case .permissionDenied, .failed:
-            EmptyView()
-        }
-    }
-
-    private func badge(_ text: String, tint: Color) -> some View {
-        Text(text)
-            .font(Theme.Fonts.meta.weight(.semibold))
-            .foregroundStyle(tint)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(Capsule().fill(tint.opacity(0.15)))
     }
 
     /// 留驻态（没有底座与按钮）：权限引导、Key 未配置、无字失败。
