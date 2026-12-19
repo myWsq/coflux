@@ -13,9 +13,10 @@ enum VoiceOrbMode: Equatable {
     case away
 }
 
-/// The terminal page's floating voice key (plan 20261219-ios-floating-voice-key): hold to talk.
-/// It floats over the terminal's bottom-trailing corner in every layout and is the one
-/// hand-drawn floating button of the app (`AGENTS.md`).
+/// The terminal page's floating voice key (plan 20261219-ios-floating-voice-key): hold to talk,
+/// drag to move. It floats over the terminal in every layout, resting against the edge it was
+/// last dropped near (the bottom-trailing corner at first), and is the one hand-drawn floating
+/// button of the app (`AGENTS.md`).
 ///
 /// The page owns exactly one of these and keeps it mounted in one place: this view carries the
 /// hold gesture, and a pressed view that is rebuilt or removed ends the hold (`HoldToTalk`).
@@ -34,14 +35,19 @@ struct VoiceKey: View {
     let onMove: (CGPoint) -> Void
     let onEnd: () -> Void
     let onAbort: () -> Void
+    /// The key is being dragged: the finger's translation since it went down.
+    let onDrag: (CGSize) -> Void
+    /// The drag ended; the translation the movement was heading for.
+    let onDrop: (CGSize) -> Void
 
     @State private var pressed = false
+    @State private var moving = false
 
     /// The key's diameter at rest: the frame the gesture lives in.
     static let diameter: CGFloat = 56
-    /// The gap to the page's trailing edge.
+    /// The gap to the page's side edges.
     static let sideMargin: CGFloat = 12
-    /// The gap to what lies below it: the dock, the keyboard or the page's bottom.
+    /// The gap to what lies below it (the dock, the keyboard or the page's bottom) and above.
     static let bottomMargin: CGFloat = 12
     /// The strip of the terminal's trailing edge the key occupies: what floats beside it keeps
     /// out of this width, what floats above it starts above this height.
@@ -49,7 +55,7 @@ struct VoiceKey: View {
     static let columnHeight: CGFloat = diameter + bottomMargin + 4
 
     var body: some View {
-        VoiceOrb(mode: mode, pressed: pressed, meter: meter, pull: pull, animating: shown)
+        VoiceOrb(mode: mode, pressed: pressed || moving, meter: meter, pull: pull, animating: shown)
             .frame(width: Self.diameter, height: Self.diameter)
             // A little larger than the orb: the thumb lands on it without looking.
             .contentShape(Circle().inset(by: -8))
@@ -63,6 +69,24 @@ struct VoiceKey: View {
                 onAbort: onAbort,
                 onPressing: { pressed = $0 }
             ))
+            // Moving off at once drags the key; holding still talks. The two exclude each
+            // other: the hold's long press fails once the finger has moved 10 pt, and this
+            // drag only begins beyond that — and never once a hold has begun.
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                    .onChanged { value in
+                        if !moving {
+                            guard mode == .rest else { return }
+                            moving = true
+                        }
+                        onDrag(value.translation)
+                    }
+                    .onEnded { value in
+                        guard moving else { return }
+                        moving = false
+                        onDrop(value.predictedEndTranslation)
+                    }
+            )
             .accessibilityElement()
             .accessibilityLabel("说话")
             .accessibilityHint("按住说话")
@@ -420,4 +444,68 @@ private struct OrbPalette {
             colors: stops.map(\.color)
         )
     }
+}
+
+/// Where the voice key rests: against one edge of the area it may move in, `fraction` of the way
+/// along it (top to bottom on the side edges, leading to trailing on the others). Kept as a
+/// fraction, so one place holds across layouts and while the keyboard changes the area.
+struct VoiceKeyAnchor: Equatable {
+    enum Edge: String {
+        case leading, trailing, top, bottom
+    }
+
+    var edge: Edge
+    var fraction: Double
+
+    /// The bottom-trailing corner.
+    static let initial = VoiceKeyAnchor(edge: .trailing, fraction: 1)
+
+    /// The key sits in the bottom-trailing corner, where the page's own floating pieces make
+    /// room for it.
+    var inBottomTrailingCorner: Bool {
+        (edge == .trailing || edge == .bottom) && fraction > 0.8
+    }
+
+    /// The key's centre in `area`, the rectangle its centre may lie in.
+    func point(in area: CGRect) -> CGPoint {
+        let along = CGFloat(min(1, max(0, fraction)))
+        switch edge {
+        case .leading: return CGPoint(x: area.minX, y: area.minY + along * area.height)
+        case .trailing: return CGPoint(x: area.maxX, y: area.minY + along * area.height)
+        case .top: return CGPoint(x: area.minX + along * area.width, y: area.minY)
+        case .bottom: return CGPoint(x: area.minX + along * area.width, y: area.maxY)
+        }
+    }
+
+    /// The anchor on the edge nearest to `point`.
+    static func nearest(to point: CGPoint, in area: CGRect) -> VoiceKeyAnchor {
+        let x = min(area.maxX, max(area.minX, point.x))
+        let y = min(area.maxY, max(area.minY, point.y))
+        let across = area.width > 0 ? Double((x - area.minX) / area.width) : 1
+        let down = area.height > 0 ? Double((y - area.minY) / area.height) : 1
+        let candidates: [(CGFloat, VoiceKeyAnchor)] = [
+            (x - area.minX, VoiceKeyAnchor(edge: .leading, fraction: down)),
+            (area.maxX - x, VoiceKeyAnchor(edge: .trailing, fraction: down)),
+            (y - area.minY, VoiceKeyAnchor(edge: .top, fraction: across)),
+            (area.maxY - y, VoiceKeyAnchor(edge: .bottom, fraction: across)),
+        ]
+        return candidates.min { $0.0 < $1.0 }?.1 ?? .initial
+    }
+
+    // Stored as "edge:fraction".
+    init(edge: Edge, fraction: Double) {
+        self.edge = edge
+        self.fraction = fraction
+    }
+
+    init(stored: String) {
+        let parts = stored.split(separator: ":")
+        if parts.count == 2, let edge = Edge(rawValue: String(parts[0])), let fraction = Double(parts[1]) {
+            self.init(edge: edge, fraction: fraction)
+        } else {
+            self = .initial
+        }
+    }
+
+    var stored: String { "\(edge.rawValue):\(fraction)" }
 }

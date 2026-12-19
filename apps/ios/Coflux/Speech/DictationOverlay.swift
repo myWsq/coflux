@@ -7,8 +7,9 @@ import UIKit
 /// confirm state; lifting on a target does what the target says.
 ///
 /// The targets used to be measured from the container's bottom edge, for a finger resting at
-/// bottom centre. The voice key sits at the terminal's bottom-trailing corner, so everything is
-/// now measured from the key's centre: 取消 to its left, 发送 above it, a thumb's sweep away.
+/// bottom centre. The voice key sits wherever it was dragged to (the bottom-trailing corner by
+/// default), so everything is measured from the key's centre and opens into the window: 取消
+/// sideways, 发送 up or down, a thumb's sweep away.
 /// Drawing (the overlay, in its own coordinates) and hit testing (the page, in global
 /// coordinates) build the same `Geometry` from the key's centre and the overlay's frame, so the
 /// drawn targets and the hit zones coincide at every window size.
@@ -30,18 +31,25 @@ enum DictationZone: Equatable {
         /// The targets' distance from the key's centre: a thumb's sweep, shortened where the
         /// window is too small for 取消 or 发送 (with its label) to stay inside it.
         var reach: CGFloat {
+            let across = inward.dx < 0 ? key.x - area.minX : area.maxX - key.x
+            let along = inward.dy < 0 ? key.y - area.minY : area.maxY - key.y
             let room = [
-                (key.x - area.minX - diameter / 2 - 8) / abs(cos(Self.cancelAngle)),
-                (key.y - area.minY - diameter / 2 - Self.labelRoom - 8) / sin(Self.sendAngle),
+                (across - diameter / 2 - 8) / cos(Self.cancelTilt),
+                (along - diameter / 2 - Self.labelRoom - 8) / cos(Self.sendTilt),
             ].min() ?? Self.fullReach
             return max(Self.shortestReach, min(Self.fullReach, room))
         }
 
-        /// The angles the targets lie at, counter-clockwise from the trailing direction: 取消
-        /// to the left and a little up, 发送 above and a little to the left — the arc a thumb
-        /// draws from the bottom-trailing corner.
-        private static let cancelAngle = 168.0 * Double.pi / 180
-        private static let sendAngle = 100.0 * Double.pi / 180
+        /// Which way the window's inside lies from the key, per axis (±1; y grows down). The
+        /// key can be dragged to any edge, and the targets always open into the window: for a
+        /// key at the bottom-trailing corner, 取消 to its left and 发送 above it.
+        var inward: CGVector {
+            CGVector(dx: key.x > area.midX ? -1 : 1, dy: key.y > area.midY ? -1 : 1)
+        }
+
+        /// How far each target leans off its axis toward the other: the arc a thumb draws.
+        private static let cancelTilt = 12.0 * Double.pi / 180
+        private static let sendTilt = 10.0 * Double.pi / 180
         /// Half the width of a target's wedge.
         private static let wedge = 33.0 * Double.pi / 180
         private static let fullReach: CGFloat = 118
@@ -51,8 +59,10 @@ enum DictationZone: Equatable {
 
         private func angle(_ zone: DictationZone) -> Double? {
             switch zone {
-            case .cancel: Self.cancelAngle
-            case .send: Self.sendAngle
+            // Counter-clockwise from the trailing direction, y up: 取消 lies across (sideways
+            // into the window), 发送 along (up or down into it).
+            case .cancel: atan2(-inward.dy * sin(Self.cancelTilt), inward.dx * cos(Self.cancelTilt))
+            case .send: atan2(-inward.dy * cos(Self.sendTilt), inward.dx * sin(Self.sendTilt))
             case .none: nil
             }
         }
@@ -217,16 +227,26 @@ struct DictationOverlay: View {
     // MARK: - Transcript
 
     /// The engine badge, the transcript and the hint, in the part of the overlay the targets
-    /// leave free: above 发送 where the window is tall enough, otherwise beside it, above 取消.
+    /// leave free: beyond 发送 (above it for a key in the lower half, below it for one in the
+    /// upper half) where the window has the room, otherwise beside it, beyond 取消.
     private func content(_ geometry: DictationZone.Geometry) -> some View {
         let size = geometry.area.size
         let labelled = geometry.diameter / 2 + DictationZone.Geometry.labelRoom + 12
-        let aboveSend = geometry.center(.send).y - labelled
-        let stacked = aboveSend >= 240
-        let floor = stacked ? aboveSend : geometry.center(.cancel).y - labelled
-        let trailing = stacked ? 16 : size.width - (geometry.center(.send).x - geometry.diameter / 2) + 12
+        let keyLow = geometry.inward.dy < 0
+        let send = geometry.center(.send)
+        let cancel = geometry.center(.cancel)
+        // The room beyond 发送, measured from the window's far edge.
+        let beyondSend = keyLow ? send.y - labelled : size.height - send.y - labelled
+        let stacked = beyondSend >= 240
+        let limit = stacked ? beyondSend : (keyLow ? cancel.y - labelled : size.height - cancel.y - labelled)
+        let reserved = resting ? 0 : max(0, size.height - limit)
+        // Beside 发送, the content keeps to the side the key is not on.
+        let keyTrailing = geometry.inward.dx < 0
+        let side = stacked || resting
+            ? 16
+            : (keyTrailing ? size.width - (send.x - geometry.diameter / 2) : send.x + geometry.diameter / 2) + 12
         return VStack(spacing: 16) {
-            Spacer(minLength: 12)
+            if keyLow || resting { Spacer(minLength: 12) }
             engineBadge
             bubble
             if confirming, let failedMessage {
@@ -245,12 +265,15 @@ struct DictationOverlay: View {
                 Spacer(minLength: 12)
                 restingFooter
                     .padding(.bottom, 48)
+            } else if !keyLow {
+                Spacer(minLength: 12)
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.leading, 16)
-        .padding(.trailing, resting ? 16 : trailing)
-        .padding(.bottom, resting ? 0 : max(0, size.height - floor))
+        .padding(.leading, keyTrailing ? 16 : side)
+        .padding(.trailing, keyTrailing ? side : 16)
+        .padding(.bottom, keyLow ? reserved : 0)
+        .padding(.top, keyLow ? 0 : reserved)
     }
 
     private var hint: String {

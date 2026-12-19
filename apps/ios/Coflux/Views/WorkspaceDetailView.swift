@@ -51,6 +51,12 @@ struct WorkspaceDetailView: View {
     /// The compose layer is on its way out (its blur fading, the keyboard falling): the voice
     /// key comes back with the keyboard's fall, not after the layer is gone.
     @State private var composeClosing = false
+    /// Where the voice key rests (`VoiceKeyAnchor.stored`): the edge it was last dropped near.
+    @AppStorage("voiceKeyAnchor") private var voiceKeyAnchorStored = VoiceKeyAnchor.initial.stored
+    /// The key's centre while it is being dragged, in the page's frame; nil at rest.
+    @State private var voiceKeyDragPoint: CGPoint?
+    /// Where the key's centre was when the drag began.
+    @State private var voiceKeyDragStart: CGPoint?
     /// The voice key as drawn: it follows `voiceKeyShown` on an animation of its own, because
     /// the compose layer comes up inside a transaction with animations disabled.
     @State private var voiceKeyVisible = false
@@ -254,8 +260,9 @@ struct WorkspaceDetailView: View {
             // an `if` here would tear the pressed view down and end the hold.
             .overlay {
                 GeometryReader { proxy in
-                    voiceKey
-                        .position(voiceKeyPosition(in: proxy))
+                    let area = voiceKeyArea(in: proxy)
+                    voiceKey(area: area)
+                        .position(voiceKeyDragPoint ?? voiceKeyAnchor.point(in: area))
                 }
             }
             // 按钮几何真相源：蒙层就铺在这个框里，按钮由 DictationZone.Geometry 从语音键圆心和这个框
@@ -620,10 +627,10 @@ struct WorkspaceDetailView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.trailing, VoiceKey.columnWidth - 8)
+                    .padding(.trailing, voiceKeyAnchor.inBottomTrailingCorner ? VoiceKey.columnWidth - 8 : 0)
                     scrollToBottomButton
                         .padding(.trailing, 8)
-                        .padding(.bottom, VoiceKey.columnHeight - 8)
+                        .padding(.bottom, voiceKeyAnchor.inBottomTrailingCorner ? VoiceKey.columnHeight - 8 : 0)
                 }
                 .animation(.smooth(duration: 0.2), value: pendingSecretName)
                 // Above the tall layout's keyboard, wherever the terminal is lifted to.
@@ -724,17 +731,18 @@ struct WorkspaceDetailView: View {
             },
             commandsEnabled: runsClaude,
             onCommands: { showingCommands = true },
-            noticeTrailingInset: VoiceKey.columnWidth - TerminalInputArea.sideInset
+            noticeTrailingInset: voiceKeyAnchor.inBottomTrailingCorner
+                ? VoiceKey.columnWidth - TerminalInputArea.sideInset : 0
         )
     }
 
     // MARK: - The voice key
 
     /// The floating voice key (plan 20261219-ios-floating-voice-key): hold to talk, in every
-    /// layout. It belongs to the page, not to a keyboard, and its place comes from what the page
-    /// already knows — the dock's top edge, or how far the tall layout's keyboard reaches up.
-    /// It never takes room from the terminal.
-    private var voiceKey: some View {
+    /// layout; drag it and it comes to rest against the nearest edge of `area`, as the system's
+    /// floating controls do. It belongs to the page, not to a keyboard, and never takes room
+    /// from the terminal.
+    private func voiceKey(area: CGRect) -> some View {
         VoiceKey(
             mode: voiceOrbMode,
             meter: dictationSession?.meter,
@@ -744,7 +752,25 @@ struct WorkspaceDetailView: View {
             onBegin: { beginDictation() },
             onMove: { dictationZone = dictationGeometry.zone(at: $0) },
             onEnd: { endDictation() },
-            onAbort: { abortDictation() }
+            onAbort: { abortDictation() },
+            onDrag: { translation in
+                let start = voiceKeyDragStart ?? voiceKeyAnchor.point(in: area)
+                voiceKeyDragStart = start
+                voiceKeyDragPoint = CGPoint(
+                    x: min(area.maxX, max(area.minX, start.x + translation.width)),
+                    y: min(area.maxY, max(area.minY, start.y + translation.height))
+                )
+            },
+            onDrop: { predicted in
+                let start = voiceKeyDragStart ?? voiceKeyAnchor.point(in: area)
+                // Where the movement was heading: a flick carries the key to the far edge.
+                let landing = CGPoint(x: start.x + predicted.width, y: start.y + predicted.height)
+                voiceKeyDragStart = nil
+                withAnimation(.spring(response: 0.4, dampingFraction: 0.74)) {
+                    voiceKeyAnchorStored = VoiceKeyAnchor.nearest(to: landing, in: area).stored
+                    voiceKeyDragPoint = nil
+                }
+            }
         )
         .onGeometryChange(for: CGPoint.self) { proxy in
             let frame = proxy.frame(in: .global)
@@ -773,12 +799,16 @@ struct WorkspaceDetailView: View {
         !members.isEmpty && (!composing || composeClosing) && !keyboardObscured
     }
 
-    /// Where the key's centre goes inside the page's frame: on top of the dock, or of the tall
-    /// layout's keyboard. Worked out from the page's height (the pinned one while it is
-    /// pinned), the bottom safe area and the dock's resting height, which hold still around
-    /// the compose layer; the frame's own bottom edge does not — it runs past the screen with
-    /// the system keyboard.
-    private func voiceKeyPosition(in proxy: GeometryProxy) -> CGPoint {
+    private var voiceKeyAnchor: VoiceKeyAnchor {
+        VoiceKeyAnchor(stored: voiceKeyAnchorStored)
+    }
+
+    /// The rectangle the key's centre may lie in, in the page's frame: from under the title
+    /// down to the dock, or to the tall layout's keyboard. Worked out from the page's height
+    /// (the pinned one while it is pinned), the bottom safe area and the dock's resting height,
+    /// which hold still around the compose layer; the frame's own bottom edge does not — it
+    /// runs past the screen with the system keyboard.
+    private func voiceKeyArea(in proxy: GeometryProxy) -> CGRect {
         let height = frozenPageSize?.height ?? proxy.size.height
         let floor: CGFloat
         if layout == .tall {
@@ -787,10 +817,13 @@ struct WorkspaceDetailView: View {
             // With the bars on the rail the dock runs down through the bottom safe area.
             floor = height + (barsOnRail ? proxy.safeAreaInsets.bottom : 0) - restingDockHeight
         }
-        return CGPoint(
-            x: proxy.size.width - VoiceKey.sideMargin - VoiceKey.diameter / 2,
-            y: floor - VoiceKey.bottomMargin - VoiceKey.diameter / 2
-        )
+        let radius = VoiceKey.diameter / 2
+        // On the rail the page draws its own title row across the top.
+        let top = (barsOnRail ? 34 : 8) + radius
+        let bottom = max(top, floor - VoiceKey.bottomMargin - radius)
+        let leading = VoiceKey.sideMargin + radius
+        let trailing = max(leading, proxy.size.width - VoiceKey.sideMargin - radius)
+        return CGRect(x: leading, y: top, width: trailing - leading, height: bottom - top)
     }
 
     private var voiceOrbMode: VoiceOrbMode {
