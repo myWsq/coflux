@@ -234,6 +234,12 @@ struct DictationOverlay: View {
                     .foregroundStyle(Theme.destructive)
                     .multilineTextAlignment(.center)
             }
+            if stage == .listening {
+                Text(hint)
+                    .font(Theme.Fonts.label.weight(.medium))
+                    .foregroundStyle(zone == .none ? Theme.mutedForeground : tint(zone))
+                    .contentTransition(.opacity)
+            }
             if resting {
                 Spacer(minLength: 12)
                 restingFooter
@@ -244,6 +250,16 @@ struct DictationOverlay: View {
         .padding(.leading, 16)
         .padding(.trailing, resting ? 16 : trailing)
         .padding(.bottom, resting ? 0 : max(0, size.height - floor))
+    }
+
+    /// What lifting the finger does right now, in two words (owner's call, 2026-12-19: keep
+    /// these, drop the longer how-to).
+    private var hint: String {
+        switch zone {
+        case .cancel: "松开取消"
+        case .send: "松开发送"
+        case .none: "松开编辑"
+        }
     }
 
     private var scrim: some View {
@@ -336,8 +352,8 @@ struct DictationOverlay: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    /// The status line: what the overlay is doing. It names neither the engine nor the gesture
-    /// (owner's call, 2026-12-19: both read as noise).
+    /// The status line: what the overlay is doing. It does not name the engine (owner's call,
+    /// 2026-12-19: it read as noise).
     private var status: (text: String, detail: String?, tint: Color) {
         if confirming {
             switch session.result?.outcome {
