@@ -21,6 +21,10 @@ final class AudioCapture: @unchecked Sendable {
     /// 每帧转好的 mono Int16 PCM（采样率为本次 start 指定的值）；在 CoreAudio 线程上调用
     var onPCM: (@Sendable (Data) -> Void)?
 
+    /// The loudness of each captured buffer, 0…1, for display only; called on the CoreAudio
+    /// thread, about as often as the tap delivers buffers (≈10–30 Hz).
+    var onLevel: (@Sendable (Double) -> Void)?
+
     private static func format(sampleRate: Double) -> AVAudioFormat {
         AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: sampleRate, channels: 1, interleaved: true)!
     }
@@ -92,5 +96,27 @@ final class AudioCapture: @unchecked Sendable {
 
         let data = Data(bytes: channelData[0], count: Int(outBuffer.frameLength) * MemoryLayout<Int16>.size)
         onPCM?(data)
+        if let onLevel {
+            onLevel(Self.level(of: channelData[0], count: Int(outBuffer.frameLength)))
+        }
+    }
+
+    /// The level meter's range: the buffer's RMS in dBFS, from `floor` (silence, shown as 0) to
+    /// `ceiling` (a raised voice close to the phone, shown as 1). The session runs in
+    /// `.measurement` mode, so there is no gain control to flatten it.
+    private static let levelFloor = -52.0
+    private static let levelCeiling = -14.0
+
+    private static func level(of samples: UnsafePointer<Int16>, count: Int) -> Double {
+        guard count > 0 else { return 0 }
+        var sum = 0.0
+        for index in 0..<count {
+            let sample = Double(samples[index]) / 32768
+            sum += sample * sample
+        }
+        let rms = (sum / Double(count)).squareRoot()
+        guard rms > 0 else { return 0 }
+        let decibels = 20 * log10(rms)
+        return min(1, max(0, (decibels - levelFloor) / (levelCeiling - levelFloor)))
     }
 }
