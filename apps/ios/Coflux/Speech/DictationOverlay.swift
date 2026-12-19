@@ -130,8 +130,8 @@ enum DictationStage: Equatable {
 ///   its name comes up.
 ///   It takes no touches (the finger is on the key, tracked by its gesture).
 /// - Confirm: lifted on the key with text. The transcript holds and can be tapped (edit in the
-///   compose layer); the arcs go, and a row of three capsules — 取消, 编辑, 发送 — comes in
-///   where the key was. Dictated
+///   compose layer); the arcs go, and two capsules — 取消 and 发送 — come in where the key
+///   was. Dictated
 ///   text always passes this gate before it reaches the terminal: recognition has no undo.
 /// - Error / permission: denied, no key configured, or a failure with nothing to show; a tap
 ///   anywhere dismisses.
@@ -462,8 +462,9 @@ struct DictationOverlay: View {
 
     // MARK: - Buttons (confirm)
 
-    /// The confirm state's actions: a row of three capsules on the key's line, ending where the
-    /// key was — 取消, 编辑, 发送. The arcs meant "slide here"; with the finger off the screen
+    /// The confirm state's actions: two capsules on the key's line, ending where the key was —
+    /// 取消 and 发送. Editing is a tap on the words themselves, as the status line says (owner's
+    /// call, 2026-12-19: a third button for it was redundant). The arcs meant "slide here"; with the finger off the screen
     /// these must read as things to tap, so they are closed shapes with a name each, in the
     /// arcs' thin lit line. 发送 is the filled one.
     private func confirmBar(_ geometry: DictationZone.Geometry) -> some View {
@@ -471,7 +472,6 @@ struct DictationOverlay: View {
         let trailing = max(12, geometry.area.width - geometry.key.x - 28)
         return HStack(spacing: 10) {
             confirmCapsule("取消", icon: "xmark", tint: Theme.destructive, filled: false, height: height, action: onDiscard)
-            confirmCapsule("编辑", icon: "pencil", tint: Theme.foreground, filled: false, height: height, action: onEdit)
             confirmCapsule("发送", icon: "arrow.up", tint: Theme.primary, filled: true, height: height, action: onSend)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
