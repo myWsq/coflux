@@ -10,7 +10,8 @@ import UIKit
 /// (tap one, or swipe the pager; tap the active one for the list with names and states). The
 /// title names the active terminal (project · branch · device below); the toolbar carries 新建终端 and
 /// 更多, plus 附件 and 粘贴 on the rail's lower end — inside 更多 elsewhere. Status banners float
-/// over the terminal's bottom rows.
+/// over the terminal's bottom rows, and the voice key (hold to talk) over its bottom-trailing
+/// corner.
 ///
 /// 新建终端沿 mobile 语义：taskCreate 无请求-响应关联，记录发送前已知 id 集合，快照增量新出现的
 /// 任务即自建、自动激活并启动。
@@ -44,6 +45,11 @@ struct WorkspaceDetailView: View {
     @State private var dictationBounds: CGRect = .zero
     /// 蒙层相位（plan 068）：listening → finalizing → settled。
     @State private var dictationStage: DictationStage = .listening
+    /// The floating voice key's centre, in global coordinates: the dictation overlay's targets
+    /// are drawn and hit-tested around it.
+    @State private var voiceKeyCenter: CGPoint = .zero
+    /// The dock's top edge, in global coordinates: the voice key floats just above it.
+    @State private var dockTop: CGFloat = 0
     /// 逐任务离底态（plan 056）：true = 在底部。未上报（无输出/未滚动）视为在底
     @State private var atBottomByTask: [String: Bool] = [:]
     /// The dock's resting height (the key rows, never the notice bar): the terminal ends above
@@ -221,6 +227,7 @@ struct WorkspaceDetailView: View {
                         session: dictationSession,
                         zone: dictationZone,
                         stage: dictationStage,
+                        keyCenter: voiceKeyCenter,
                         onDiscard: { closeDictationOverlay() },
                         onSend: { sendDictation() },
                         onEdit: { editDictation() },
@@ -233,8 +240,12 @@ struct WorkspaceDetailView: View {
                     .padding(.bottom, keyboardOverlap)
                 }
             }
-            // 按钮几何真相源：蒙层就铺在这个框里，按钮由 DictationZone.Geometry 从框的尺寸推出，
-            // 命中判定（全局坐标）与蒙层绘制（对齐自身）同源
+            // The voice key, over the dictation overlay: the overlay spreads out beneath it
+            // while the finger stays on this one view. Always mounted and only ever hidden —
+            // an `if` here would tear the pressed view down and end the hold.
+            .overlay(alignment: .bottomTrailing) { voiceKey }
+            // 按钮几何真相源：蒙层就铺在这个框里，按钮由 DictationZone.Geometry 从语音键圆心和这个框
+            // 推出，命中判定（全局坐标）与蒙层绘制（对齐自身）同源
             .onGeometryChange(for: CGRect.self) { proxy in
                 proxy.frame(in: .global)
             } action: { frame in
@@ -349,6 +360,11 @@ struct WorkspaceDetailView: View {
                 ZStack(alignment: .bottom) {
                     terminalColumn()
                     dock
+                        .onGeometryChange(for: CGFloat.self) { proxy in
+                            proxy.frame(in: .global).minY
+                        } action: { top in
+                            dockTop = top
+                        }
                 }
                 .padding(.top, barsOnRail ? Self.railTitleHeight : 0)
                 // With the bars on the rail the title row is the page's own: the name on the
@@ -580,16 +596,25 @@ struct WorkspaceDetailView: View {
             // It sits at the bottom, under the scroll-to-bottom button, to leave the top-right
             // corner to the avatars.
             .overlay(alignment: .bottom) {
-                VStack(alignment: .trailing, spacing: 0) {
+                // The voice key holds the bottom of the trailing edge (it is drawn by `base`,
+                // over the dictation overlay). The banners lie beside it and the
+                // scroll-to-bottom button above it, so nothing here is under the thumb's key.
+                ZStack(alignment: .bottomTrailing) {
+                    VStack(alignment: .trailing, spacing: 0) {
+                        if let task = activeTask {
+                            statusStrip(task)
+                        }
+                        if layout == .tall {
+                            SecretRequestNotice(client: client, task: activeTask, onOpen: { openSecretSheet() })
+                                .padding(.horizontal, TerminalInputArea.sideInset)
+                                .padding(.bottom, 6)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.trailing, VoiceKey.columnWidth - 8)
                     scrollToBottomButton
-                    if let task = activeTask {
-                        statusStrip(task)
-                    }
-                    if layout == .tall {
-                        SecretRequestNotice(client: client, task: activeTask, onOpen: { openSecretSheet() })
-                            .padding(.horizontal, TerminalInputArea.sideInset)
-                            .padding(.bottom, 6)
-                    }
+                        .padding(.trailing, 8)
+                        .padding(.bottom, VoiceKey.columnHeight - 8)
                 }
                 .animation(.smooth(duration: 0.2), value: pendingSecretName)
                 // Above the tall layout's keyboard, wherever the terminal is lifted to.
@@ -690,12 +715,72 @@ struct WorkspaceDetailView: View {
             },
             commandsEnabled: runsClaude,
             onCommands: { showingCommands = true },
-            onDictatePrewarm: { prewarmDictation() },
-            onDictateBegin: { beginDictation() },
-            onDictateMove: { dictationZone = DictationZone.hit($0, in: dictationArea) },
-            onDictateEnd: { endDictation() },
-            onDictateAbort: { abortDictation() }
+            noticeTrailingInset: VoiceKey.columnWidth - TerminalInputArea.sideInset
         )
+    }
+
+    // MARK: - The voice key
+
+    /// The floating voice key (plan 20261219-ios-floating-voice-key): hold to talk, in every
+    /// layout. It belongs to the page, not to a keyboard, and its place comes from what the page
+    /// already knows — the dock's top edge, or how far the tall layout's keyboard reaches up.
+    /// It never takes room from the terminal.
+    private var voiceKey: some View {
+        VoiceKey(
+            mode: voiceOrbMode,
+            meter: dictationSession?.meter,
+            pull: dictationGeometry.direction(dictationZone),
+            shown: voiceKeyShown,
+            onPrewarm: { prewarmDictation() },
+            onBegin: { beginDictation() },
+            onMove: { dictationZone = dictationGeometry.zone(at: $0) },
+            onEnd: { endDictation() },
+            onAbort: { abortDictation() }
+        )
+        .onGeometryChange(for: CGPoint.self) { proxy in
+            let frame = proxy.frame(in: .global)
+            return CGPoint(x: frame.midX, y: frame.midY)
+        } action: { center in
+            voiceKeyCenter = center
+        }
+        .padding(.trailing, VoiceKey.sideMargin)
+        .padding(.bottom, voiceKeyLift + VoiceKey.bottomMargin)
+        .opacity(voiceKeyShown ? 1 : 0)
+        .animation(.easeOut(duration: 0.15), value: voiceKeyShown)
+        // Under the confirm and error states the overlay takes the touches; a hold must not
+        // start a second session over the one being confirmed.
+        .allowsHitTesting(voiceKeyShown && (voiceOrbMode == .rest || dictationStage == .listening))
+        .accessibilityHidden(!voiceKeyShown || voiceOrbMode == .away)
+    }
+
+    /// The key shows whenever the page shows a terminal, except under the compose layer, a
+    /// sheet or the floating sidebar.
+    private var voiceKeyShown: Bool {
+        !members.isEmpty && !composing && !keyboardObscured
+    }
+
+    /// What lies between the page's bottom edge and the key: the dock, or the tall layout's
+    /// keyboard. Measured in the page's own frame (`dictationBounds`), which the dock runs past
+    /// at the bottom where the bars are on the rail.
+    private var voiceKeyLift: CGFloat {
+        if layout == .tall { return keyboardOverlap }
+        guard dockTop > 0, dictationBounds.height > 0 else { return restingDockHeight }
+        return max(0, dictationBounds.maxY - dockTop)
+    }
+
+    private var voiceOrbMode: VoiceOrbMode {
+        guard dictationOverlayVisible else { return .rest }
+        switch dictationStage {
+        case .listening: return .listening(dictationZone)
+        case .finalizing: return .finalizing
+        case .settled: return .away
+        }
+    }
+
+    /// 取消 / 发送 around the voice key, in global coordinates: the overlay draws from the same
+    /// key centre and the same frame, so what lights up is what a lift does.
+    private var dictationGeometry: DictationZone.Geometry {
+        DictationZone.Geometry(key: voiceKeyCenter, area: dictationArea)
     }
 
     /// The tall layout's keyboard, wired like the dock, for `keyboardPanel`.
@@ -714,12 +799,7 @@ struct WorkspaceDetailView: View {
             onKeySent: {
                 guard let id = activeTaskID, atBottomByTask[id] == false else { return }
                 TerminalModeRegistry.shared.scrollToBottom(taskID: id)
-            },
-            onDictatePrewarm: { prewarmDictation() },
-            onDictateBegin: { beginDictation() },
-            onDictateMove: { dictationZone = DictationZone.hit($0, in: dictationArea) },
-            onDictateEnd: { endDictation() },
-            onDictateAbort: { abortDictation() }
+            }
         )
     }
 
@@ -1160,13 +1240,14 @@ struct WorkspaceDetailView: View {
     }
 
     // MARK: - 长按对讲（plan 064 → 066 确认态 → 067 松手直发 → plan 068 复议恢复确认关卡 →
-    // plan 069 乐观启动）：composer 长按开始，蒙层上两颗按钮（左取消 / 右发送）。按住期间滑进哪颗，
+    // plan 069 乐观启动 → plan 20261219 悬浮语音键）：按住语音键开始，蒙层在语音键周围摆两颗按钮
+    // （左取消 / 上发送）。按住期间滑进哪颗，
     // 松手就直接执行哪个；原地松手则进确认态，草稿定格等用户点发送/点文字编辑。转写文字落终端
     // 必经显式确认：coflux 是纯转文字，识别错误没有兜底。
 
     /// 按下即采音（plan 069）：touch down 去抖后起 session，蒙层不显示。长按判定通过时
-    /// beginDictation 直接接管这个 session——不得丢弃重建。未授权时整段跳过：否则首次点一下
-    /// composer 想打字就弹麦克风权限框；账号没配语音识别 Key 时也跳过（没有可连的引擎）。
+    /// beginDictation 直接接管这个 session——不得丢弃重建。未授权时整段跳过：否则首次轻点一下
+    /// 语音键就弹麦克风权限框；账号没配语音识别 Key 时也跳过（没有可连的引擎）。
     private func prewarmDictation() {
         guard dictationSession == nil, DictationSession.permissionsGranted,
               DictationSession.isAvailable(on: client) else { return }

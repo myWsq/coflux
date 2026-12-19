@@ -41,7 +41,7 @@ struct SettingsSheet: View {
                         }
                     }
                 } footer: {
-                    Text("长按输入键说话时使用的语音识别服务。")
+                    Text("按住语音键说话时使用的语音识别服务。")
                 }
                 .listRowBackground(Theme.secondarySurface)
 

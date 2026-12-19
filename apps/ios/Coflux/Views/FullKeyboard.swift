@@ -11,9 +11,8 @@ import UIKit
 /// `ShellLayout.tall`, where the system presents it in the keyboard's place as the terminal's
 /// input view (`TerminalKeyboardPanel`); the other layouts keep `TerminalInputArea`.
 ///
-/// - The Claude row on top (SwiftUI keys): esc, ⇧⇥ 模式, ^C, the microphone (hold to talk), 粘贴,
-///   中文 (the compose layer) and 收起, which puts the keyboard away. It is the same whatever the
-///   agent is doing (D9).
+/// - The Claude row on top (SwiftUI keys): esc, ⇧⇥ 模式, ^C, 粘贴, 中文 (the compose layer) and
+///   收起, which puts the keyboard away. It is the same whatever the agent is doing (D9).
 /// - The five Mac rows below are one UIKit touch surface (`FullKeyBlockView`), so several fingers
 ///   can press at once (hold ctrl, tap c) and keys send the moment a finger lands.
 /// - `/` held opens Claude's command panel while the terminal runs Claude.
@@ -29,12 +28,6 @@ struct FullTerminalKeyboard: View {
     var onCommands: () -> Void = {}
     /// A key of the Mac rows was sent: the page brings a scrolled-back terminal to its cursor.
     var onKeySent: () -> Void = {}
-    /// The microphone key held to talk; `onDictateMove` gets global coordinates.
-    let onDictatePrewarm: () -> Void
-    let onDictateBegin: () -> Void
-    let onDictateMove: (CGPoint) -> Void
-    let onDictateEnd: () -> Void
-    let onDictateAbort: () -> Void
 
     /// Every row's height (D8).
     static let keyHeight: CGFloat = 48
@@ -74,8 +67,9 @@ struct FullTerminalKeyboard: View {
 
     // MARK: Claude row
 
-    /// esc (7) · ⇧⇥ 模式 (10) · ^C (7) · microphone (11) · 粘贴 (7) · 中文 (9) · 收起 (7), on the
-    /// block's 58 columns. 收起 works whether or not the terminal runs.
+    /// esc (9) · ⇧⇥ 模式 (12) · ^C (9) · 粘贴 (9) · 中文 (11) · 收起 (8), on the block's 58
+    /// columns. Talking is the page's floating voice key, above the keyboard. 收起 works whether
+    /// or not the terminal runs.
     private var claudeRow: some View {
         let height = Self.keyHeight
         // The unit comes from the width offered, never from a measurement of the keys (the
@@ -84,27 +78,24 @@ struct FullTerminalKeyboard: View {
             let unit = proxy.size.width / FullKeyBlockView.columns
             HStack(spacing: 0) {
                 HStack(spacing: 0) {
-                    slot(7, unit: unit) {
+                    slot(9, unit: unit) {
                         TerminalKey(sender: sender, label: "esc", height: height, functionSurface: true) { "\u{1b}" }
                             .accessibilityLabel("Escape")
                     }
-                    slot(10, unit: unit) {
+                    slot(12, unit: unit) {
                         TerminalKey(sender: sender, label: "⇧⇥ 模式", height: height, functionSurface: true) { "\u{1b}[Z" }
                             .accessibilityLabel("Shift Tab，切换模式")
                     }
-                    slot(7, unit: unit) {
+                    slot(9, unit: unit) {
                         TerminalKey(sender: sender, label: "^C", style: .destructive, height: height, functionSurface: true) {
                             "\u{03}"
                         }
                         .accessibilityLabel("Control C")
                     }
-                    slot(11, unit: unit) {
-                        micKey(height: height)
-                    }
-                    slot(7, unit: unit) {
+                    slot(9, unit: unit) {
                         pasteKey(height: height)
                     }
-                    slot(9, unit: unit) {
+                    slot(11, unit: unit) {
                         Button(action: onCompose) {
                             KeyCap(label: "中文", height: height, functionSurface: true)
                         }
@@ -114,7 +105,7 @@ struct FullTerminalKeyboard: View {
                 }
                 .disabled(!running)
                 .opacity(running ? 1 : FullKeyBlockView.inertAlpha)
-                slot(7, unit: unit) {
+                slot(8, unit: unit) {
                     Button(action: onDismiss) {
                         KeyCap(systemImage: "keyboard.chevron.compact.down", height: height, functionSurface: true)
                     }
@@ -130,26 +121,6 @@ struct FullTerminalKeyboard: View {
         key()
             .padding(.horizontal, FullKeyBlockView.keyMargin)
             .frame(width: max(0, unit * span))
-    }
-
-    /// Hold to talk, as the dock's microphone key (`HoldToTalk`): the dictation overlay covers the
-    /// page above the keyboard; slide onto 发送 / 取消, or lift for the confirm state. Space used
-    /// to talk on a hold, which held back every space until the finger lifted (2026-11-30). A tap
-    /// only answers with the light haptic: 中文 already opens the compose layer.
-    private func micKey(height: CGFloat) -> some View {
-        KeyCap(systemImage: "mic.fill", height: height, functionSurface: true)
-            .onTapGesture { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
-            .modifier(HoldToTalk(
-                onPrewarm: onDictatePrewarm,
-                onBegin: onDictateBegin,
-                onMove: onDictateMove,
-                onEnd: onDictateEnd,
-                onAbort: onDictateAbort
-            ))
-            .accessibilityElement()
-            .accessibilityLabel("说话")
-            .accessibilityHint("按住说话")
-            .accessibilityAddTraits(.isButton)
     }
 
     /// 粘贴: an image on the clipboard is uploaded, text is pasted (`TerminalKeySender.paste`).
@@ -253,7 +224,7 @@ private struct FullKeyBlock: UIViewRepresentable {
 ///   off. A key sent while a modifier is held applies it and uses that hold, and lifting a used
 ///   hold leaves the modifier as it was. Every key sent clears the once modifiers. ⇪ toggles ⇧
 ///   between off and locked.
-/// - Space only types a space; talking is the Claude row's microphone key.
+/// - Space only types a space; talking is the page's floating voice key.
 /// - `/` (with `onSlashHold` set) is the one key that decides on lift: held for
 ///   `SlashKey.holdDelay` it calls `onSlashHold` and types nothing, otherwise lifting types it.
 final class FullKeyBlockView: UIView {

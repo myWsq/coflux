@@ -396,8 +396,8 @@ struct SlashKey: View {
 // MARK: - The dock
 
 /// The terminal page's dock: an optional secret-request bar over a fixed key row, pinned to the
-/// bottom of the content area. Typing lives on the 输入 toolbar item; talking on the row's
-/// microphone key (hold).
+/// bottom of the content area. Typing lives on the row's input key and the 输入 toolbar item;
+/// talking on the page's floating voice key (`VoiceKey`), which sits just above this dock.
 ///
 /// - Key row: the same keys whatever the agent is doing (user's call, 2026-11-10: a waiting
 ///   agent gets no banner and no option keys — its menu is answered with the ordinary keys).
@@ -421,12 +421,9 @@ struct TerminalInputArea: View {
     /// `/` held: Claude's command panel, while the terminal runs Claude.
     var commandsEnabled = false
     var onCommands: () -> Void = {}
-    /// The input key's hold to talk (see `HoldToTalk`).
-    let onDictatePrewarm: () -> Void
-    let onDictateBegin: () -> Void
-    let onDictateMove: (CGPoint) -> Void
-    let onDictateEnd: () -> Void
-    let onDictateAbort: () -> Void
+    /// Room kept free at the secret-request bar's trailing end: the page's voice key floats
+    /// there, just above the dock.
+    var noticeTrailingInset: CGFloat = 0
 
     private var sender: TerminalKeySender {
         TerminalKeySender(client: client, task: task)
@@ -452,7 +449,8 @@ struct TerminalInputArea: View {
         // last line: the notice never resizes the terminal (D13).
         .overlay(alignment: .top) {
             notice
-                .padding(.horizontal, Self.sideInset)
+                .padding(.leading, Self.sideInset)
+                .padding(.trailing, Self.sideInset + noticeTrailingInset)
                 .alignmentGuide(.top) { $0[.bottom] }
         }
     }
@@ -478,7 +476,7 @@ struct TerminalInputArea: View {
     /// held, `/` opens Claude's command panel, and where it sat among ^C and ^D it was held by
     /// mistake):
     ///
-    ///     esc  tab  🎤  /   ↑  ⌫  ⏎
+    ///     esc  tab  ⌨   /   ↑  ⌫  ⏎
     ///     ^C   ^D   ⇧⇥   ←   ↓  →  ⏎
     private var keyRows: some View {
         let height = Theme.Metrics.keyHeight
@@ -502,7 +500,7 @@ struct TerminalInputArea: View {
                         TerminalKey(sender: sender, label: "esc") { "\u{1b}" }
                         TerminalKey(sender: sender, label: "tab") { "\t" }
                     }
-                    micKey(height: height)
+                    composeKey(height: height)
                         .frame(width: column)
                     terminalKeys {
                         SlashKey(sender: sender, commandsEnabled: commandsEnabled, onCommands: onCommands)
@@ -532,7 +530,7 @@ struct TerminalInputArea: View {
     }
 
     /// A `Group`, not a stack: its modifiers land on each key, so every key keeps an equal share
-    /// of the row's width with the microphone key.
+    /// of the row's width with the input key.
     private func terminalKeys(@ViewBuilder _ keys: () -> some View) -> some View {
         Group {
             keys()
@@ -541,24 +539,15 @@ struct TerminalInputArea: View {
         .opacity(sender.sessionID == nil ? 0.45 : 1)
     }
 
-    /// Hold to talk (the dictation overlay covers the page; slide onto 发送 / 取消 or lift for
-    /// the confirm state). A tap only answers with a light haptic: talking needs the hold.
-    /// Tap: type (the compose layer with the system keyboard). Hold: talk.
-    private func micKey(height: CGFloat) -> some View {
-        KeyCap(systemImage: "mic.fill", height: height)
-            .onTapGesture { onCompose() }
-            .modifier(HoldToTalk(
-                onPrewarm: onDictatePrewarm,
-                onBegin: onDictateBegin,
-                onMove: onDictateMove,
-                onEnd: onDictateEnd,
-                onAbort: onDictateAbort
-            ))
-            .accessibilityElement()
-            .accessibilityLabel("输入")
-            .accessibilityHint("轻点打字，按住说话")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { onCompose() }
+    /// Type: the compose layer with the system keyboard. Talking is the page's floating voice
+    /// key (`VoiceKey`), not a key of this row.
+    private func composeKey(height: CGFloat) -> some View {
+        Button(action: onCompose) {
+            KeyCap(systemImage: "keyboard", height: height)
+        }
+        .buttonStyle(KeyPressStyle())
+        .accessibilityLabel("输入")
+        .accessibilityHint("轻点打字")
     }
 }
 
