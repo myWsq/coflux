@@ -340,3 +340,18 @@ Out of scope:
 - The name fix applies to running agy terminals at the runtime's next agent scan
   after the swap.
 - Not covered by CI: the fish test skips on a runner without fish.
+
+## Outcome
+
+- Status: APPROVE — 2026-12-19
+- Mode: subagent(opus), one work package, no revision round
+- Commits: `d4a83dd6..ae2c259b`
+- Verification run: zero-warning `cargo build`; `cargo test -p coflux-runtime` 358 passed with `COFLUX_HOME` and `COFLUX_SESSION_ID` unset, the new fish test ran on fish 4.9.3; the fish acceptance with the owner's real `agy.fish` printed `agent run agy -- --dangerously-skip-permissions x a b`, and the control against the `9dc4c7e9` file never reached `coflux`.
+- Deviations:
+  - The new test emits `fish_prompt` itself for the `config.fish` cases: a fish without a terminal never draws a prompt. That fish emits the event before the first real prompt was checked by hand under a pty, not by the test.
+- Follow-ups:
+  - An alias is recognised only when its arguments hold no unquoted separator, pipe, redirection, comment or command substitution; such an alias keeps precedence, as before this change.
+  - In a fish that never draws a prompt (`fish -c`, scripts) the second pass does not run: an alias defined in `config.fish` still calls the native binary there, and the `__coflux_wrap_agent*` helpers stay defined. An alias saved as a function file is handled at load in every fish.
+  - If `config.fish` erases a wrapper without defining a function of that name, the first prompt defines the wrapper again.
+  - Not exercised: a real agy terminal in the desktop app and on iOS after a runtime carrying this change. Releasing is not part of this plan.
+  - During implementation a fish probe briefly wrote `~/.config/fish/functions/codex.fish` on the owner's machine and removed it at once; the directory holds only `agy.fish` again.
