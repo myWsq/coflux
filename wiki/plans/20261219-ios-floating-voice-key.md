@@ -275,3 +275,5 @@ After the first install the owner walked the build through on the Duo (2026-12-1
 8. The confirm state has two capsule buttons where the key was — 取消 (outlined) and 发送 (filled) — instead of the arcs, which read as "slide here". There is no edit button: a tap on the words edits, as the status line says.
 
 Decisions D3 (one geometry for drawing and hit testing) and D2 (the gesture's view never moves) hold through all of these. Final commits: `c9a468ed..` the merge of `origin/main` on 2026-12-20.
+
+9. (2026-12-20) A tap on the voice key is the keyboard in every layout: open tall it raises the full keyboard or puts it away, elsewhere it opens the compose layer. The tall layout's 键盘 toolbar item is gone. This replaces the plan's "a tap only answers with a haptic".

@@ -13,7 +13,8 @@ enum VoiceOrbMode: Equatable {
     case away
 }
 
-/// The terminal page's floating voice key (plan 20261219-ios-floating-voice-key): hold to talk.
+/// The terminal page's floating voice key (plan 20261219-ios-floating-voice-key): hold to talk,
+/// tap for the keyboard.
 /// It floats over the terminal's bottom-trailing corner in every layout and is the one
 /// hand-drawn floating button of the app (`AGENTS.md`).
 ///
@@ -29,6 +30,8 @@ struct VoiceKey: View {
     let pull: CGVector
     /// Whether the key is on screen at all: the orb stops animating when it is not.
     let shown: Bool
+    /// A tap: the keyboard.
+    let onTap: () -> Void
     let onPrewarm: () -> Void
     let onBegin: () -> Void
     let onMove: (CGPoint) -> Void
@@ -53,8 +56,11 @@ struct VoiceKey: View {
             .frame(width: Self.diameter, height: Self.diameter)
             // A little larger than the orb: the thumb lands on it without looking.
             .contentShape(Circle().inset(by: -8))
-            // A tap only answers: talking needs the hold.
-            .onTapGesture { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+            // A tap is the keyboard; talking needs the hold.
+            .onTapGesture {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                onTap()
+            }
             .modifier(HoldToTalk(
                 onPrewarm: onPrewarm,
                 onBegin: onBegin,
@@ -65,8 +71,9 @@ struct VoiceKey: View {
             ))
             .accessibilityElement()
             .accessibilityLabel("说话")
-            .accessibilityHint("按住说话")
+            .accessibilityHint("轻点打开键盘，按住说话")
             .accessibilityAddTraits(.isButton)
+            .accessibilityAction { onTap() }
     }
 }
 

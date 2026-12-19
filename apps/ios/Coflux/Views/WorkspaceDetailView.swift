@@ -745,6 +745,7 @@ struct WorkspaceDetailView: View {
             meter: dictationSession?.meter,
             pull: dictationGeometry.direction(dictationZone),
             shown: voiceKeyShown,
+            onTap: { toggleKeyboard() },
             onPrewarm: { prewarmDictation() },
             onBegin: { beginDictation() },
             onMove: { dictationZone = dictationGeometry.zone(at: $0) },
@@ -903,20 +904,18 @@ struct WorkspaceDetailView: View {
             || (layout == .tall && navigation.overlayVisibility != .detailOnly)
     }
 
-    /// 键盘 in the top bar: brings the keyboard up, or puts it away.
-    private var keyboardButton: some View {
-        Button {
-            if keyboardOverlap > 0 {
-                TerminalKeyboardPanel.dismiss()
-            } else {
-                showKeyboard()
-            }
-        } label: {
-            if keyboardOverlap > 0 {
-                Label("收起键盘", systemImage: "keyboard.chevron.compact.down")
-            } else {
-                Label("键盘", systemImage: "keyboard")
-            }
+    /// A tap on the voice key: the keyboard, in every layout (owner's call, 2026-12-20; the
+    /// tall layout's 键盘 toolbar item went with it). Open tall it raises the full keyboard or
+    /// puts it away; elsewhere it opens the compose layer with the system keyboard, which
+    /// closes itself.
+    private func toggleKeyboard() {
+        guard !dictationOverlayVisible else { return }
+        if layout != .tall {
+            setComposing(true)
+        } else if keyboardOverlap > 0 {
+            TerminalKeyboardPanel.dismiss()
+        } else {
+            showKeyboard()
         }
     }
 
@@ -1003,12 +1002,8 @@ struct WorkspaceDetailView: View {
                 .visibilityPriority(.low)
             ToolbarItem(placement: .bottomBar) { pasteButton }
         } else {
-            // The tall layout's keyboard: the one way to bring it back (a tap on the terminal
-            // does not, it kept doing so by accident).
-            if layout == .tall {
-                ToolbarItem(placement: .topBarTrailing) { keyboardButton }
-                    .visibilityPriority(.high)
-            }
+            // The tall layout's keyboard comes up from a tap on the voice key (a tap on the
+            // terminal does not: it kept doing so by accident).
             // One 更多 holds 粘贴 and 附件 too: a top bar that runs out of room folds items into
             // the system's own overflow menu, which put 更多 inside another 更多.
             ToolbarItem(placement: .topBarTrailing) { newTerminalButton }
