@@ -130,8 +130,8 @@ enum DictationStage: Equatable {
 ///   its name comes up.
 ///   It takes no touches (the finger is on the key, tracked by its gesture).
 /// - Confirm: lifted on the key with text. The transcript holds and can be tapped (edit in the
-///   compose layer); the arcs of 取消 and 发送 stay where they were, lit and named, and their
-///   bands take taps; 编辑 is a ring where the key was. Dictated
+///   compose layer); the arcs go, and a row of three capsules — 取消, 编辑, 发送 — comes in
+///   where the key was. Dictated
 ///   text always passes this gate before it reaches the terminal: recognition has no undo.
 /// - Error / permission: denied, no key configured, or a failure with nothing to show; a tap
 ///   anywhere dismisses.
@@ -185,12 +185,12 @@ struct DictationOverlay: View {
                     )
                 }
                 content(geometry)
-                if stage == .listening || confirming {
-                    boundary(.cancel, icon: "xmark", label: "取消", geometry: geometry, action: onDiscard)
-                    boundary(.send, icon: "arrow.up", label: "发送", geometry: geometry, action: onSend)
+                if stage == .listening {
+                    boundary(.cancel, icon: "xmark", label: "取消", geometry: geometry)
+                    boundary(.send, icon: "arrow.up", label: "发送", geometry: geometry)
                 }
                 if confirming {
-                    editMark(at: geometry.key)
+                    confirmBar(geometry)
                 }
             }
             .animation(.spring(response: 0.32, dampingFraction: 0.72), value: zone)
@@ -380,19 +380,17 @@ struct DictationOverlay: View {
     /// A target: not a button but a boundary — a faint arc around the key that fades out at
     /// both ends, with a small mark beyond it. The arc lies exactly where the hit zone begins
     /// (`Geometry.threshold`).
-    /// - While the finger is down: once it is past the arc, the band beyond it fills with the
-    ///   target's colour, as a lit margin along the line, and the target's name comes up in it.
-    /// - In the confirm state the same arcs stay, softly lit and named, and a tap anywhere in a
-    ///   band does what it says.
+    /// Once the finger is past the arc, the band beyond it fills with the target's colour, as a
+    /// lit margin along the line, and the target's name comes up in it. The arcs are for a
+    /// finger that is down; the confirm state has buttons instead (`confirmBar`).
     private func boundary(
         _ target: DictationZone,
         icon: String,
         label: String,
-        geometry: DictationZone.Geometry,
-        action: @escaping () -> Void
+        geometry: DictationZone.Geometry
     ) -> some View {
-        let active = stage == .listening && zone == target
-        let lit = active || confirming
+        let active = zone == target
+        let lit = active
         let tint = tint(target)
         let inner = geometry.arc(target, radius: geometry.threshold)
         let depth: CGFloat = 96
@@ -434,16 +432,16 @@ struct DictationOverlay: View {
                 .mask(Rectangle().fill(fade))
                 .blur(radius: 6)
                 .blendMode(.plusLighter)
-                .opacity(active ? 1 : (confirming ? 0.5 : 0))
+                .opacity(active ? 1 : 0)
             // The line itself.
             Path { path in
                 guard let first = inner.first else { return }
                 path.move(to: first)
                 for point in inner.dropFirst() { path.addLine(to: point) }
             }
-            .stroke(lit ? tint : Theme.foreground.opacity(0.3), style: StrokeStyle(lineWidth: active ? 2.5 : (confirming ? 2 : 1.5), lineCap: .round))
+            .stroke(lit ? tint : Theme.foreground.opacity(0.3), style: StrokeStyle(lineWidth: active ? 2.5 : 1.5, lineCap: .round))
             .mask(Rectangle().fill(fade))
-            .shadow(color: lit ? tint.opacity(active ? 0.9 : 0.5) : .clear, radius: 8)
+            .shadow(color: lit ? tint.opacity(0.9) : .clear, radius: 8)
             // The mark, and the name that comes up with the colour.
             VStack(spacing: 5) {
                 Image(systemName: icon)
@@ -458,38 +456,55 @@ struct DictationOverlay: View {
             .foregroundStyle(lit ? (target == .send ? Theme.primary : tint) : Theme.mutedForeground.opacity(0.8))
             .position(geometry.center(target))
         }
-        // The band is the whole tap target in the confirm state (the overlay takes no touches
-        // while the finger is down).
-        .contentShape(band)
-        .onTapGesture { if confirming { action() } }
-        .accessibilityElement()
-        .accessibilityLabel(label)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction { if confirming { action() } }
+        .accessibilityHidden(true)
         .transition(.opacity)
     }
 
-    // MARK: - Edit (confirm)
+    // MARK: - Buttons (confirm)
 
-    /// 编辑, where the key was: a ring in the arcs' line, not a filled button. The transcript
-    /// itself opens the editor too.
-    private func editMark(at center: CGPoint) -> some View {
-        Button(action: onEdit) {
-            VStack(spacing: 3) {
-                Image(systemName: "pencil")
-                    .font(.system(size: 17, weight: .semibold))
-                Text("编辑")
-                    .font(Theme.Fonts.meta.weight(.semibold))
+    /// The confirm state's actions: a row of three capsules on the key's line, ending where the
+    /// key was — 取消, 编辑, 发送. The arcs meant "slide here"; with the finger off the screen
+    /// these must read as things to tap, so they are closed shapes with a name each, in the
+    /// arcs' thin lit line. 发送 is the filled one.
+    private func confirmBar(_ geometry: DictationZone.Geometry) -> some View {
+        let height: CGFloat = 48
+        let trailing = max(12, geometry.area.width - geometry.key.x - 28)
+        return HStack(spacing: 10) {
+            confirmCapsule("取消", icon: "xmark", tint: Theme.destructive, filled: false, height: height, action: onDiscard)
+            confirmCapsule("编辑", icon: "pencil", tint: Theme.foreground, filled: false, height: height, action: onEdit)
+            confirmCapsule("发送", icon: "arrow.up", tint: Theme.primary, filled: true, height: height, action: onSend)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        .padding(.trailing, trailing)
+        .padding(.top, max(0, geometry.key.y - height / 2))
+        .transition(.scale(scale: 0.7, anchor: .trailing).combined(with: .opacity))
+    }
+
+    private func confirmCapsule(
+        _ label: String,
+        icon: String,
+        tint: Color,
+        filled: Bool,
+        height: CGFloat,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .semibold))
+                Text(label)
+                    .font(Theme.Fonts.label.weight(.semibold))
                     .fixedSize()
             }
-            .foregroundStyle(Theme.foreground)
-            .frame(width: 64, height: 64)
-            .overlay(Circle().strokeBorder(Theme.foreground.opacity(0.35), lineWidth: 1.5))
-            .contentShape(Circle().inset(by: -8))
+            .foregroundStyle(filled ? Theme.primaryForeground : tint)
+            .padding(.horizontal, filled ? 22 : 16)
+            .frame(height: height)
+            .background(Capsule().fill(filled ? tint : Theme.terminal.opacity(0.55)))
+            .overlay(Capsule().strokeBorder(tint.opacity(filled ? 0 : 0.75), lineWidth: 1.5))
+            .shadow(color: tint.opacity(filled ? 0.45 : 0.35), radius: filled ? 12 : 7)
+            .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
-        .position(center)
-        .transition(.scale(scale: 0.6).combined(with: .opacity))
+        .buttonStyle(KeyPressStyle())
     }
 
     /// 留驻态（没有底座与按钮）：权限引导、Key 未配置、无字失败。
