@@ -243,3 +243,20 @@ If the Duo is not connected, build for `generic/platform=iOS` instead and say so
 - iOS only: no centre deploy, no desktop release. It reaches the owner's phone through an `ios-<N>` tag after merge (release skill), or a direct install from the branch for acceptance.
 - CI does not build the iOS app on pull requests; the device build above is the only compile gate.
 - Nothing to migrate, no configuration.
+
+## Outcome
+
+- Status: COMPLETE — 2026-12-19; the owner's Duo walkthrough is pending
+- Mode: self
+- Commits: `c9a468ed..9d2aaf4b`
+- Verification: device build `** BUILD SUCCEEDED **` with no warnings in the touched files; the test target compiles (`** TEST BUILD SUCCEEDED **`) once `DEVELOPMENT_TEAM` is passed on the command line — the `CofluxTests` target has no team of its own for a device build, and the transport framework has no simulator slice; the done-criteria greps are clean; the build is installed on the Duo. The orb's states were rendered to an image on the Mac and looked over; nothing was observed on the device.
+- Deviations:
+  - Milestones 2 and 3 landed in one commit (`fef02b22`): the key was written with its orb from the start, so there was no plain-key intermediate state worth committing.
+  - The status strip and the secret-request notice lie beside the voice key (shortened at their trailing end) rather than above it; only the scroll-to-bottom button stacks above. D5's point — nothing overlaps the key and the terminal is not resized — holds. `TerminalInputArea` gained `noticeTrailingInset` for this.
+  - A target's hit zone is a wedge opening from the key toward the target and running on to the window's edge, not a box. It keeps "slide outward still hits" and comes from the same `Geometry` as the drawing (D3).
+  - In the confirm state 取消 and 发送 keep the places they had during the hold, and 编辑 takes the key's place.
+  - The level meter is its own observable object on the session (`DictationSession.meter`), so its updates redraw only the orb and the glow.
+- Follow-ups:
+  - Everything visual is untuned on the device: the orb's size, rest opacity, growth, the ripple depth, the level range (`AudioCapture.levelFloor` / `levelCeiling`), the targets' reach and angles.
+  - The rest animation runs at 30 frames a second for as long as the terminal page is open; lower it if it shows in battery use.
+  - A sheet that comes up while a hold is in progress cancels the gesture without `onEnd` (as it did for the dock's key); the overlay then waits under the sheet.
