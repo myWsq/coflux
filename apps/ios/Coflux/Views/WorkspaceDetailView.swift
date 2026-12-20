@@ -732,10 +732,6 @@ struct WorkspaceDetailView: View {
             bottomGap: barsOnRail ? TerminalInputArea.railBottomGap : 8,
             onRestingHeight: { restingDockHeight = $0 },
             onOpenSecret: { openSecretSheet() },
-            onCompose: {
-                guard !dictationOverlayVisible else { return }
-                setComposing(true)
-            },
             commandsEnabled: runsClaude,
             onCommands: { showingCommands = true },
             noticeTrailingInset: VoiceKey.columnWidth - TerminalInputArea.sideInset,

@@ -396,8 +396,8 @@ struct SlashKey: View {
 // MARK: - The dock
 
 /// The terminal page's dock: an optional secret-request bar over a fixed key row, pinned to the
-/// bottom of the content area. Typing lives on the row's input key and the 输入 toolbar item;
-/// talking on the page's floating voice key (`VoiceKey`), which sits just above this dock.
+/// bottom of the content area. Typing (tap) and talking (hold) live on the page's floating
+/// voice key (`VoiceKey`), which sits just above this dock.
 ///
 /// - Key row: the same keys whatever the agent is doing (user's call, 2026-11-10: a waiting
 ///   agent gets no banner and no option keys — its menu is answered with the ordinary keys).
@@ -416,8 +416,6 @@ struct TerminalInputArea: View {
     let onRestingHeight: (CGFloat) -> Void
     /// Open the secret request sheet of the active terminal.
     let onOpenSecret: () -> Void
-    /// The input key's tap: the compose layer with the system keyboard.
-    let onCompose: () -> Void
     /// `/` held: Claude's command panel, while the terminal runs Claude.
     var commandsEnabled = false
     var onCommands: () -> Void = {}
@@ -479,7 +477,7 @@ struct TerminalInputArea: View {
     /// held, `/` opens Claude's command panel, and where it sat among ^C and ^D it was held by
     /// mistake):
     ///
-    ///     esc  tab  ⌨   /   ↑  ⌫  ⏎
+    ///     esc  tab  ␣   /   ↑  ⌫  ⏎
     ///     ^C   ^D   ⇧⇥   ←   ↓  →  ⏎
     private var keyRows: some View {
         let height = Theme.Metrics.keyHeight
@@ -508,8 +506,10 @@ struct TerminalInputArea: View {
                         TerminalKey(sender: sender, label: "esc") { "\u{1b}" }
                         TerminalKey(sender: sender, label: "tab") { "\t" }
                     }
-                    composeKey(height: height)
-                        .frame(width: column)
+                    terminalKeys {
+                        TerminalKey(sender: sender, label: "␣") { " " }
+                            .accessibilityLabel("空格")
+                    }
                     terminalKeys {
                         SlashKey(sender: sender, commandsEnabled: commandsEnabled, onCommands: onCommands)
                         RepeatKey(sender: sender, label: "↑") { sender.arrowBytes("A") }
@@ -539,7 +539,7 @@ struct TerminalInputArea: View {
 
     /// Ten columns for the tall layout (owner's call, 2026-12-20):
     ///
-    ///     esc  tab  ⌨   /    1    2   3  ↑  ⌫  ⏎
+    ///     esc  tab  ␣   /    1    2   3  ↑  ⌫  ⏎
     ///     ^C   ^D   ⇧⇥  粘贴  ^R  ^L  ←  ↓  →  ⏎
     private func wideKeyColumns(column: CGFloat, height: CGFloat, spacing: CGFloat) -> some View {
         HStack(spacing: spacing) {
@@ -549,8 +549,10 @@ struct TerminalInputArea: View {
                         TerminalKey(sender: sender, label: "esc") { "\u{1b}" }
                         TerminalKey(sender: sender, label: "tab") { "\t" }
                     }
-                    composeKey(height: height)
-                        .frame(width: column)
+                    terminalKeys {
+                        TerminalKey(sender: sender, label: "␣") { " " }
+                            .accessibilityLabel("空格")
+                    }
                     terminalKeys {
                         SlashKey(sender: sender, commandsEnabled: commandsEnabled, onCommands: onCommands)
                         TerminalKey(sender: sender, label: "1") { "1" }
@@ -602,24 +604,13 @@ struct TerminalInputArea: View {
     }
 
     /// A `Group`, not a stack: its modifiers land on each key, so every key keeps an equal share
-    /// of the row's width with the input key.
+    /// of the row's width.
     private func terminalKeys(@ViewBuilder _ keys: () -> some View) -> some View {
         Group {
             keys()
         }
         .disabled(sender.sessionID == nil)
         .opacity(sender.sessionID == nil ? 0.45 : 1)
-    }
-
-    /// Type: the compose layer with the system keyboard. Talking is the page's floating voice
-    /// key (`VoiceKey`), not a key of this row.
-    private func composeKey(height: CGFloat) -> some View {
-        Button(action: onCompose) {
-            KeyCap(systemImage: "keyboard", height: height)
-        }
-        .buttonStyle(KeyPressStyle())
-        .accessibilityLabel("输入")
-        .accessibilityHint("轻点打字")
     }
 }
 
