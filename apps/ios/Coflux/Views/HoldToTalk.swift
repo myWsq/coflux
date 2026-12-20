@@ -1,8 +1,8 @@
 import SwiftUI
 import UIKit
 
-/// Press-and-hold to talk (plan 064 → 069), attachable to any view: the key row's microphone
-/// key carries it.
+/// Press-and-hold to talk (plan 064 → 069), attachable to any view: the terminal page's floating
+/// voice key carries it (`VoiceKey`).
 ///
 /// - Touch down: after a debounce `onPrewarm` (capture starts early, overlay
 ///   still hidden). A normal tap (~60–120 ms) lifts before the debounce and never prewarms.
@@ -20,6 +20,8 @@ struct HoldToTalk: ViewModifier {
     let onMove: (CGPoint) -> Void
     let onEnd: () -> Void
     let onAbort: () -> Void
+    /// The finger went down on the view, or left it: for the view's own pressed look.
+    var onPressing: (Bool) -> Void = { _ in }
 
     @State private var active = false
     @State private var prewarmTask: Task<Void, Never>?
@@ -61,6 +63,7 @@ struct HoldToTalk: ViewModifier {
     }
 
     private func pressChanged(_ down: Bool) {
+        onPressing(down)
         prewarmTask?.cancel()
         prewarmTask = nil
         guard down else {

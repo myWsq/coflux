@@ -10,7 +10,8 @@ import UIKit
 /// (tap one, or swipe the pager; tap the active one for the list with names and states). The
 /// title names the active terminal (project · branch · device below); the toolbar carries 新建终端 and
 /// 更多, plus 附件 and 粘贴 on the rail's lower end — inside 更多 elsewhere. Status banners float
-/// over the terminal's bottom rows.
+/// over the terminal's bottom rows, and the voice key (hold to talk) over its bottom-trailing
+/// corner.
 ///
 /// 新建终端沿 mobile 语义：taskCreate 无请求-响应关联，记录发送前已知 id 集合，快照增量新出现的
 /// 任务即自建、自动激活并启动。
@@ -44,6 +45,15 @@ struct WorkspaceDetailView: View {
     @State private var dictationBounds: CGRect = .zero
     /// 蒙层相位（plan 068）：listening → finalizing → settled。
     @State private var dictationStage: DictationStage = .listening
+    /// The floating voice key's centre, in global coordinates: the dictation overlay's targets
+    /// are drawn and hit-tested around it.
+    @State private var voiceKeyCenter: CGPoint = .zero
+    /// The compose layer is on its way out (its blur fading, the keyboard falling): the voice
+    /// key comes back with the keyboard's fall, not after the layer is gone.
+    @State private var composeClosing = false
+    /// The voice key as drawn: it follows `voiceKeyShown` on an animation of its own, because
+    /// the compose layer comes up inside a transaction with animations disabled.
+    @State private var voiceKeyVisible = false
     /// 逐任务离底态（plan 056）：true = 在底部。未上报（无输出/未滚动）视为在底
     @State private var atBottomByTask: [String: Bool] = [:]
     /// The dock's resting height (the key rows, never the notice bar): the terminal ends above
@@ -66,8 +76,13 @@ struct WorkspaceDetailView: View {
     @State private var secretSheet: SecretSheetTarget?
     /// 「语音识别」 settings, opened from the dictation overlay's 「去设置」.
     @State private var showingSpeechSettings = false
-    /// The tall layout's keyboard, which the system presents as the terminal's input view.
-    @State private var keyboardPanel = TerminalKeyboardPanel()
+    /// The tall layout's keyboard form: the full keyboard is out (true) or the page rests on the
+    /// dock. Kept across launches; it changes only when a drag settles there.
+    @AppStorage("terminal.tallKeyboardExpanded") private var tallKeyboardExpanded = false
+    /// How far the full keyboard's top edge has risen above the dock's: it follows the finger.
+    @State private var tallReveal: CGFloat = 0
+    /// `tallReveal` when the current drag began; nil between drags.
+    @State private var tallDragStart: CGFloat?
     /// How the tall layout's keyboard lies over the page, once it settles, and the slide that
     /// takes it there. Held while the compose layer or a sheet is up: their keyboards are not
     /// this one. The page only floats its overlays above it; every terminal view lifts itself
@@ -76,9 +91,15 @@ struct WorkspaceDetailView: View {
 
     /// How far the tall layout's keyboard reaches up over the page. Zero in every other layout.
     private var keyboardOverlap: CGFloat { keyboardCover.height }
-    /// The tall layout's keyboard was up when the compose layer or a sheet came up: it comes
-    /// back when they go.
-    @State private var keyboardWasUp = false
+
+    /// The keyboard's cover as the terminals see it: they end above the dock, so only what
+    /// reaches past the dock lies over them.
+    private var terminalCover: TerminalKeyboardCover {
+        guard layout == .tall else { return .none }
+        var cover = keyboardCover
+        cover.height = max(0, cover.height - restingDockHeight)
+        return cover
+    }
     /// The list of every terminal, opened from the active avatar.
     @State private var showingTerminalList = false
     /// Claude's command panel (plan 20261118-ios-claude-command-panel).
@@ -178,6 +199,7 @@ struct WorkspaceDetailView: View {
                     placeholder: composerPlaceholder,
                     onSend: { sendDraft() },
                     onPhoto: { data, type in keySender.uploadImage(data: data, typeIdentifier: type, prefix: "photo") },
+                    onClosing: { composeClosing = true },
                     onDismiss: { setComposing(false) }
                 )
             }
@@ -209,7 +231,11 @@ struct WorkspaceDetailView: View {
             // Pinned, top-aligned, while the compose layer is up: with the keyboard showing the
             // page's frame grows past the screen (620 → 797 pt on the outer display, seen in the
             // Duo's log) and everything bottom-aligned slid away under the keyboard.
-            .frame(width: frozenPageSize?.width, height: frozenPageSize?.height)
+            // Top-aligned, like the unpinned page: where the content runs into the vertical safe
+            // areas it reports itself 10 pt taller than the frame, and a centred pin moved the
+            // whole page up 5 pt until the pin let go, 0.45 s after the keyboard (the Duo's
+            // log, 2026-12-19: dock top 553 pinned, 558 at rest).
+            .frame(width: frozenPageSize?.width, height: frozenPageSize?.height, alignment: .top)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Theme.terminal)
             // 基座对系统键盘免疫（冻结）：键盘只属于叠在上面的成文层
@@ -221,6 +247,7 @@ struct WorkspaceDetailView: View {
                         session: dictationSession,
                         zone: dictationZone,
                         stage: dictationStage,
+                        keyCenter: voiceKeyCenter,
                         onDiscard: { closeDictationOverlay() },
                         onSend: { sendDictation() },
                         onEdit: { editDictation() },
@@ -233,8 +260,17 @@ struct WorkspaceDetailView: View {
                     .padding(.bottom, keyboardOverlap)
                 }
             }
-            // 按钮几何真相源：蒙层就铺在这个框里，按钮由 DictationZone.Geometry 从框的尺寸推出，
-            // 命中判定（全局坐标）与蒙层绘制（对齐自身）同源
+            // The voice key, over the dictation overlay: the overlay spreads out beneath it
+            // while the finger stays on this one view. Always mounted and only ever hidden —
+            // an `if` here would tear the pressed view down and end the hold.
+            .overlay {
+                GeometryReader { proxy in
+                    voiceKey
+                        .position(voiceKeyPosition(in: proxy))
+                }
+            }
+            // 按钮几何真相源：蒙层就铺在这个框里，按钮由 DictationZone.Geometry 从语音键圆心和这个框
+            // 推出，命中判定（全局坐标）与蒙层绘制（对齐自身）同源
             .onGeometryChange(for: CGRect.self) { proxy in
                 proxy.frame(in: .global)
             } action: { frame in
@@ -275,42 +311,15 @@ struct WorkspaceDetailView: View {
                 }
                 claims.attach(ownership)
                 claimTerminals(activating: activeTaskID)
-                // The tall layout opens with its keyboard up.
-                showKeyboard()
             }
             // Activating a terminal (swipe, list, card, sidebar) takes it from another window.
             .onChange(of: activeTaskID) { _, id in
                 claimTerminals(activating: id)
-                // The keyboard stays up on the terminal swapped to.
-                if keyboardOverlap > 0 { showKeyboard() }
             }
-            // The tall layout's keyboard: its keys follow the active terminal; it comes up on
-            // entering the tall layout, and the terminal stops making room for it on leaving.
-            .onChange(of: activeTask, initial: true) { _, _ in refreshKeyboardPanel() }
-            .onChange(of: runsClaude) { _, _ in refreshKeyboardPanel() }
-            .onChange(of: layout) { _, layout in
-                resetKeyboardInset()
-                refreshKeyboardPanel()
-                if layout == .tall { showKeyboard() }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) {
-                keyboardChanged($0)
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) {
-                keyboardChanged($0, hiding: true)
-            }
-            // A sheet or the floating sidebar takes the keyboard away while it is up, and gives it
-            // back when it goes.
-            .onChange(of: keyboardObscured) { _, obscured in
-                guard layout == .tall, !composing else { return }
-                if obscured {
-                    keyboardWasUp = keyboardOverlap > 0
-                    TerminalKeyboardPanel.dismiss()
-                } else if keyboardWasUp {
-                    keyboardWasUp = false
-                    showKeyboard()
-                }
-            }
+            // The tall layout's keyboard takes its remembered form on arriving there and once the
+            // dock is measured; leaving, nothing stays pulled out.
+            .onChange(of: layout, initial: true) { _, _ in restoreTallKeyboard() }
+            .onChange(of: restingDockHeight) { _, _ in restoreTallKeyboard() }
             .onChange(of: activeTaskID, initial: true) { _, _ in updateSeenFinished() }
             .onChange(of: finishedTaskIDs) { _, _ in updateSeenFinished() }
             // Terminals nobody owns (new ones, or ones another window let go) are taken quietly.
@@ -339,16 +348,15 @@ struct WorkspaceDetailView: View {
     private var pageContent: some View {
         if members.isEmpty {
             emptyState
-        } else if layout == .tall {
-            // The keyboard is the terminal's input view: the system brings it up and takes it
-            // away, and each terminal lifts itself clear of it only as far as its content needs
-            // (`TerminalLiftView`).
-            terminalColumn()
         } else {
+            // Every layout has the dock, the tall one too (owner's call, 2026-12-20). There the
+            // full keyboard is the terminal's input view: a swipe up on the dock brings it up
+            // over the dock, and each terminal lifts itself clear of it only as far as its
+            // content needs (`TerminalLiftView`).
             ZStack(alignment: .top) {
                 ZStack(alignment: .bottom) {
                     terminalColumn()
-                    dock
+                    if layout == .tall { tallInput } else { dock }
                 }
                 .padding(.top, barsOnRail ? Self.railTitleHeight : 0)
                 // With the bars on the rail the title row is the page's own: the name on the
@@ -585,20 +593,30 @@ struct WorkspaceDetailView: View {
             // It sits at the bottom, under the scroll-to-bottom button, to leave the top-right
             // corner to the avatars.
             .overlay(alignment: .bottom) {
-                VStack(alignment: .trailing, spacing: 0) {
+                // The voice key holds the bottom of the trailing edge (it is drawn by `base`,
+                // over the dictation overlay). The banners lie beside it and the
+                // scroll-to-bottom button above it, so nothing here is under the thumb's key.
+                ZStack(alignment: .bottomTrailing) {
+                    VStack(alignment: .trailing, spacing: 0) {
+                        if let task = activeTask {
+                            statusStrip(task)
+                        }
+                        // The dock carries the notice; the tall keyboard covers the dock.
+                        if layout == .tall, keyboardOverlap > 0 {
+                            SecretRequestNotice(client: client, task: activeTask, onOpen: { openSecretSheet() })
+                                .padding(.horizontal, TerminalInputArea.sideInset)
+                                .padding(.bottom, 6)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.trailing, VoiceKey.columnWidth - 8)
                     scrollToBottomButton
-                    if let task = activeTask {
-                        statusStrip(task)
-                    }
-                    if layout == .tall {
-                        SecretRequestNotice(client: client, task: activeTask, onOpen: { openSecretSheet() })
-                            .padding(.horizontal, TerminalInputArea.sideInset)
-                            .padding(.bottom, 6)
-                    }
+                        .padding(.trailing, 8)
+                        .padding(.bottom, VoiceKey.columnHeight - 8)
                 }
                 .animation(.smooth(duration: 0.2), value: pendingSecretName)
                 // Above the tall layout's keyboard, wherever the terminal is lifted to.
-                .padding(.bottom, layout == .tall ? keyboardOverlap : 0)
+                .padding(.bottom, terminalCover.height)
             }
             .overlay(alignment: .topTrailing) {
                 ZStack(alignment: .topTrailing) {
@@ -622,7 +640,7 @@ struct WorkspaceDetailView: View {
                     .padding(.trailing, 10)
                 }
             }
-            .padding(.bottom, layout == .tall ? 0 : restingDockHeight)
+            .padding(.bottom, restingDockHeight)
     }
 
     private var pendingSecretName: String? {
@@ -689,42 +707,121 @@ struct WorkspaceDetailView: View {
             bottomGap: barsOnRail ? TerminalInputArea.railBottomGap : 8,
             onRestingHeight: { restingDockHeight = $0 },
             onOpenSecret: { openSecretSheet() },
-            onCompose: {
-                guard !dictationOverlayVisible else { return }
-                setComposing(true)
-            },
             commandsEnabled: runsClaude,
             onCommands: { showingCommands = true },
-            onDictatePrewarm: { prewarmDictation() },
-            onDictateBegin: { beginDictation() },
-            onDictateMove: { dictationZone = DictationZone.hit($0, in: dictationArea) },
-            onDictateEnd: { endDictation() },
-            onDictateAbort: { abortDictation() }
+            noticeTrailingInset: VoiceKey.columnWidth - TerminalInputArea.sideInset,
+            wide: layout == .tall
+        )
+        // Open tall, a drag up on the dock pulls the full keyboard out of it, under the finger.
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 10, coordinateSpace: .global)
+                .onChanged { value in
+                    guard layout == .tall else { return }
+                    tallDragChanged(value.translation.height)
+                }
+                .onEnded { value in
+                    guard layout == .tall else { return }
+                    tallDragEnded(value.predictedEndTranslation.height)
+                }
         )
     }
 
-    /// The tall layout's keyboard, wired like the dock, for `keyboardPanel`.
+    // MARK: - The voice key
+
+    /// The floating voice key (plan 20261219-ios-floating-voice-key): hold to talk, in every
+    /// layout. It belongs to the page, not to a keyboard, and its place comes from what the page
+    /// already knows — the dock's top edge, or how far the tall layout's keyboard reaches up.
+    /// It never takes room from the terminal.
+    private var voiceKey: some View {
+        VoiceKey(
+            mode: voiceOrbMode,
+            meter: dictationSession?.meter,
+            pull: dictationGeometry.direction(dictationZone),
+            shown: voiceKeyShown,
+            onTap: { openCompose() },
+            onPrewarm: { prewarmDictation() },
+            onBegin: { beginDictation() },
+            onMove: { dictationZone = dictationGeometry.zone(at: $0) },
+            onEnd: { endDictation() },
+            onAbort: { abortDictation() }
+        )
+        .onGeometryChange(for: CGPoint.self) { proxy in
+            let frame = proxy.frame(in: .global)
+            return CGPoint(x: frame.midX, y: frame.midY)
+        } action: { center in
+            voiceKeyCenter = center
+        }
+        // Going away it shrinks and fades; coming back it springs up.
+        .scaleEffect(voiceKeyVisible ? 1 : 0.3)
+        .blur(radius: voiceKeyVisible ? 0 : 6)
+        .opacity(voiceKeyVisible ? 1 : 0)
+        .onChange(of: voiceKeyShown, initial: true) { _, shown in
+            withAnimation(shown ? .spring(response: 0.36, dampingFraction: 0.66) : .easeIn(duration: 0.18)) {
+                voiceKeyVisible = shown
+            }
+        }
+        // Under the confirm and error states the overlay takes the touches; a hold must not
+        // start a second session over the one being confirmed.
+        .allowsHitTesting(voiceKeyShown && !composing && (voiceOrbMode == .rest || dictationStage == .listening))
+        .accessibilityHidden(!voiceKeyShown || voiceOrbMode == .away)
+    }
+
+    /// The key shows whenever the page shows a terminal, except under the compose layer, a
+    /// sheet or the floating sidebar.
+    private var voiceKeyShown: Bool {
+        !members.isEmpty && (!composing || composeClosing) && !keyboardObscured
+    }
+
+    /// Where the key's centre goes inside the page's frame: on top of the dock, or of the tall
+    /// layout's keyboard. Worked out from the page's height (the pinned one while it is
+    /// pinned), the bottom safe area and the dock's resting height, which hold still around
+    /// the compose layer; the frame's own bottom edge does not — it runs past the screen with
+    /// the system keyboard.
+    private func voiceKeyPosition(in proxy: GeometryProxy) -> CGPoint {
+        let height = frozenPageSize?.height ?? proxy.size.height
+        let floor: CGFloat
+        if layout == .tall {
+            // Above the dock, or above the keyboard that covers it.
+            floor = height - max(keyboardOverlap, restingDockHeight)
+        } else {
+            // With the bars on the rail the dock runs down through the bottom safe area.
+            floor = height + (barsOnRail ? proxy.safeAreaInsets.bottom : 0) - restingDockHeight
+        }
+        return CGPoint(
+            x: proxy.size.width - VoiceKey.sideMargin - VoiceKey.diameter / 2,
+            y: floor - VoiceKey.bottomMargin - VoiceKey.diameter / 2
+        )
+    }
+
+    private var voiceOrbMode: VoiceOrbMode {
+        guard dictationOverlayVisible else { return .rest }
+        switch dictationStage {
+        case .listening: return .listening(dictationZone)
+        case .finalizing: return .finalizing
+        case .settled: return .away
+        }
+    }
+
+    /// 取消 / 发送 around the voice key, in global coordinates: the overlay draws from the same
+    /// key centre and the same frame, so what lights up is what a lift does.
+    private var dictationGeometry: DictationZone.Geometry {
+        DictationZone.Geometry(key: voiceKeyCenter, area: dictationArea)
+    }
+
+    /// The tall layout's full keyboard, wired like the dock.
     private var fullKeyboard: FullTerminalKeyboard {
         FullTerminalKeyboard(
             client: client,
             task: activeTask,
-            onCompose: {
-                guard !dictationOverlayVisible else { return }
-                setComposing(true)
-            },
-            onDismiss: { TerminalKeyboardPanel.dismiss() },
+            onPullDrag: { tallDragChanged($0) },
+            onPullDragEnd: { tallDragEnded($0) },
             commandsEnabled: runsClaude,
             onCommands: { showingCommands = true },
             // The keys skip SwiftTerm's own send, which would bring the cursor into view.
             onKeySent: {
                 guard let id = activeTaskID, atBottomByTask[id] == false else { return }
                 TerminalModeRegistry.shared.scrollToBottom(taskID: id)
-            },
-            onDictatePrewarm: { prewarmDictation() },
-            onDictateBegin: { beginDictation() },
-            onDictateMove: { dictationZone = DictationZone.hit($0, in: dictationArea) },
-            onDictateEnd: { endDictation() },
-            onDictateAbort: { abortDictation() }
+            }
         )
     }
 
@@ -739,56 +836,94 @@ struct WorkspaceDetailView: View {
 
     // MARK: - The tall layout's keyboard
 
-    /// Gives the panel the keyboard for the active terminal, in the tall layout.
-    private func refreshKeyboardPanel() {
-        guard layout == .tall else { return }
-        keyboardPanel.show(fullKeyboard)
+    /// The tall layout's input: the dock at the bottom, and over it the full keyboard, whose top
+    /// edge rises `tallReveal` above the dock's — it grows out of the dock under the finger and
+    /// the two cross-fade on the way (the owner's preferred feel, first built 2026-11-15; the
+    /// system-presented input view that replaced it slid in as a separate keyboard). The dock
+    /// takes the touches while collapsed and the keyboard while expanded; that changes only
+    /// when a drag settles, never under a finger.
+    private var tallInput: some View {
+        let span = tallKeypadHeight
+        let progress = span > 0 ? min(max(tallReveal / span, 0), 1) : 0
+        let expanded = tallKeyboardExpanded
+        // Never exactly 0 for the form that owns the touches: a view at zero opacity stops
+        // taking them, which would cancel the drag that is fading it.
+        let dockOpacity = max(expanded ? 0 : 0.001, 1 - min(1, progress * 2))
+        let keyboardOpacity = max(expanded ? 0.001 : 0, min(1, progress * 1.5))
+        let height: CGFloat? = restingDockHeight > 0 ? restingDockHeight + tallReveal : nil
+        return ZStack(alignment: .bottom) {
+            dock
+                .opacity(dockOpacity)
+                .allowsHitTesting(!expanded)
+                .accessibilityHidden(expanded)
+            if restingDockHeight > 0 {
+                fullKeyboard
+                    // Top-aligned at its own height: what does not fit yet hangs below the
+                    // bottom edge, cut off by the mask.
+                    .frame(height: height, alignment: .top)
+                    .background(Theme.background)
+                    .opacity(keyboardOpacity)
+                    .allowsHitTesting(expanded)
+                    .accessibilityHidden(!expanded)
+            }
+        }
+        .frame(height: height, alignment: .bottom)
+        // Not `.clipped()`: the secret-request bar floats above the dock's top edge.
+        .mask {
+            Rectangle().padding(.top, -200)
+        }
     }
 
-    /// The keyboard moved: in the tall layout the page notes how far it reaches over it, and the
-    /// terminals lift themselves clear on the keyboard's own duration and curve. Held while the
-    /// compose layer or a sheet is up — their keyboards are not this one.
-    ///
-    /// The terminal never changes size for the keyboard. It used to ride up and then shrink once
-    /// at rest, and every raise or lower cost a PTY resize that made Claude repaint the whole
-    /// screen a beat after the keyboard stopped (2026-11-30).
-    private func keyboardChanged(_ note: Notification, hiding: Bool = false) {
-        guard layout == .tall, !composing, !keyboardObscured else { return }
-        let info = note.userInfo
-        let end = (info?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect) ?? .zero
-        let overlap = hiding ? 0 : max(0, dictationBounds.maxY - keyboardFrameInWindow(end, note: note).minY)
-        guard overlap != keyboardOverlap else { return }
-        let cover = TerminalKeyboardCover(
-            height: overlap,
-            duration: (info?[UIResponder.keyboardAnimationDurationUserInfoKey] as? TimeInterval) ?? 0.25,
-            curve: (info?[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt) ?? 7
+    /// The full keyboard's share above the dock: how far it can be pulled out.
+    private var tallKeypadHeight: CGFloat {
+        max(0, FullTerminalKeyboard.height - restingDockHeight)
+    }
+
+    /// Sets how far the keyboard is out. The page's own overlays read `keyboardCover`; each
+    /// terminal lifts itself clear on `duration` (`TerminalLiftView`), at once under a finger.
+    private func applyTallReveal(_ reveal: CGFloat, duration: TimeInterval) {
+        tallReveal = reveal
+        keyboardCover = TerminalKeyboardCover(
+            height: reveal > 0 ? restingDockHeight + reveal : 0,
+            duration: duration,
+            curve: UInt(UIView.AnimationCurve.easeOut.rawValue)
         )
-        // The page's own overlays follow on a spring close to the keyboard's.
-        withAnimation(Self.keyboardCurve) { keyboardCover = cover }
     }
 
-    /// The keyboard's frame in the page's window: the notification reports it in its screen's
-    /// coordinate space, the page measures itself in its window's. (On the Duo's inner display
-    /// the two coincide: the keyboard ends at y 617 in both, 300 pt over a page that ends at
-    /// 917.)
-    private func keyboardFrameInWindow(_ frame: CGRect, note: Notification) -> CGRect {
-        guard let screen = note.object as? UIScreen,
-              let window = CofluxTerminalView.focused?.window else { return frame }
-        return window.convert(frame, from: screen.coordinateSpace)
+    private func tallDragChanged(_ translation: CGFloat) {
+        let start = tallDragStart ?? tallReveal
+        tallDragStart = start
+        applyTallReveal(min(max(start - translation, 0), tallKeypadHeight), duration: 0)
     }
 
-    /// The system keyboard's slide, closely enough for the overlays to move with it.
-    private static let keyboardCurve = Animation.interpolatingSpring(mass: 3, stiffness: 1000, damping: 500)
-
-    /// Puts the terminals back at once: on leaving the tall layout.
-    private func resetKeyboardInset() {
-        keyboardCover = .none
+    /// The drag ended: a flick decides, otherwise the nearer form.
+    private func tallDragEnded(_ predicted: CGFloat) {
+        guard tallDragStart != nil else { return }
+        tallDragStart = nil
+        let open: Bool
+        if predicted < -80 {
+            open = true
+        } else if predicted > 80 {
+            open = false
+        } else {
+            open = tallReveal > tallKeypadHeight / 2
+        }
+        setTallKeyboard(open: open)
     }
 
-    /// The active terminal takes first responder, so the system brings the keyboard up.
-    private func showKeyboard() {
-        guard layout == .tall, let id = activeTaskID else { return }
-        TerminalModeRegistry.shared.focus(taskID: id)
+    /// Settles the keyboard out or away with a little spring, and remembers the form.
+    private func setTallKeyboard(open: Bool) {
+        tallKeyboardExpanded = open
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            applyTallReveal(open ? tallKeypadHeight : 0, duration: 0.3)
+        }
+    }
+
+    /// The remembered form, without animation: on arriving at the tall layout, and when the
+    /// dock's height becomes known.
+    private func restoreTallKeyboard() {
+        guard tallDragStart == nil else { return }
+        applyTallReveal(layout == .tall && tallKeyboardExpanded ? tallKeypadHeight : 0, duration: 0)
     }
 
     /// Something covers the tall layout's terminal and should take its keyboard away for a
@@ -798,21 +933,13 @@ struct WorkspaceDetailView: View {
             || (layout == .tall && navigation.overlayVisibility != .detailOnly)
     }
 
-    /// 键盘 in the top bar: brings the keyboard up, or puts it away.
-    private var keyboardButton: some View {
-        Button {
-            if keyboardOverlap > 0 {
-                TerminalKeyboardPanel.dismiss()
-            } else {
-                showKeyboard()
-            }
-        } label: {
-            if keyboardOverlap > 0 {
-                Label("收起键盘", systemImage: "keyboard.chevron.compact.down")
-            } else {
-                Label("键盘", systemImage: "keyboard")
-            }
-        }
+    /// A tap on the voice key: the compose layer with the system keyboard, in every layout —
+    /// the key is where a message is said (hold) or written (tap). The tall layout's own
+    /// keyboard comes up from a swipe up on the dock (owner's call, 2026-12-20; the 键盘
+    /// toolbar item went).
+    private func openCompose() {
+        guard !dictationOverlayVisible else { return }
+        setComposing(true)
     }
 
     /// Transient: shown while the active terminal is scrolled away from its bottom.
@@ -898,12 +1025,7 @@ struct WorkspaceDetailView: View {
                 .visibilityPriority(.low)
             ToolbarItem(placement: .bottomBar) { pasteButton }
         } else {
-            // The tall layout's keyboard: the one way to bring it back (a tap on the terminal
-            // does not, it kept doing so by accident).
-            if layout == .tall {
-                ToolbarItem(placement: .topBarTrailing) { keyboardButton }
-                    .visibilityPriority(.high)
-            }
+            // The tall layout's keyboard is pulled up out of the dock.
             // One 更多 holds 粘贴 and 附件 too: a top bar that runs out of room folds items into
             // the system's own overflow menu, which put 更多 inside another 更多.
             ToolbarItem(placement: .topBarTrailing) { newTerminalButton }
@@ -1062,8 +1184,8 @@ struct WorkspaceDetailView: View {
                     termRows = rows
                 },
                 onAtBottomChanged: { atBottomByTask[task.id] = $0 },
-                keyboard: layout == .tall ? keyboardPanel.inputView : nil,
-                keyboardCover: layout == .tall ? keyboardCover : .none
+                ridesKeyboard: layout == .tall,
+                keyboardCover: terminalCover
             )
             // Pinned while the compose layer is up: whatever the page does under the keyboard,
             // the terminal keeps its size, so it never reflows for typing.
@@ -1120,14 +1242,10 @@ struct WorkspaceDetailView: View {
         if on, liveTerminalSize.width > 0 { frozenTerminalSize = liveTerminalSize }
         if on, pageSize.width > 0 { frozenPageSize = pageSize }
         // The tall layout's keyboard gives way to the system keyboard, and comes back after.
-        if on { keyboardWasUp = keyboardOverlap > 0 }
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) { composing = on }
-        if !on, keyboardWasUp {
-            keyboardWasUp = false
-            showKeyboard()
-        }
+        composeClosing = false
         if !on {
             // Let go once the keyboard is down and the page is back to its size.
             Task {
@@ -1165,13 +1283,14 @@ struct WorkspaceDetailView: View {
     }
 
     // MARK: - 长按对讲（plan 064 → 066 确认态 → 067 松手直发 → plan 068 复议恢复确认关卡 →
-    // plan 069 乐观启动）：composer 长按开始，蒙层上两颗按钮（左取消 / 右发送）。按住期间滑进哪颗，
+    // plan 069 乐观启动 → plan 20261219 悬浮语音键）：按住语音键开始，蒙层在语音键周围摆两颗按钮
+    // （左取消 / 上发送）。按住期间滑进哪颗，
     // 松手就直接执行哪个；原地松手则进确认态，草稿定格等用户点发送/点文字编辑。转写文字落终端
     // 必经显式确认：coflux 是纯转文字，识别错误没有兜底。
 
     /// 按下即采音（plan 069）：touch down 去抖后起 session，蒙层不显示。长按判定通过时
-    /// beginDictation 直接接管这个 session——不得丢弃重建。未授权时整段跳过：否则首次点一下
-    /// composer 想打字就弹麦克风权限框；账号没配语音识别 Key 时也跳过（没有可连的引擎）。
+    /// beginDictation 直接接管这个 session——不得丢弃重建。未授权时整段跳过：否则首次轻点一下
+    /// 语音键就弹麦克风权限框；账号没配语音识别 Key 时也跳过（没有可连的引擎）。
     private func prewarmDictation() {
         guard dictationSession == nil, DictationSession.permissionsGranted,
               DictationSession.isAvailable(on: client) else { return }

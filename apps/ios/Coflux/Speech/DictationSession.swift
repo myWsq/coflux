@@ -1,3 +1,4 @@
+import Observation
 import AVFoundation
 import CofluxClientCore
 import Foundation
@@ -73,6 +74,10 @@ final class DictationSession: ObservableObject {
 
     private let client: CofluxClient
     private let contextSource: DictationContextSource
+    /// The microphone's loudness while capture runs, for display only (the orb and its glow).
+    /// A separate object, so its ≈30 Hz updates redraw only the views that read it.
+    let meter = DictationLevelMeter()
+
     private let capture = AudioCapture()
     private var provider: (any SpeechTranscribing)?
     private var listenTask: Task<Void, Never>?
@@ -242,8 +247,15 @@ final class DictationSession: ObservableObject {
         capture.onPCM = { [weak self] data in
             Task { await self?.feedProvider(data) }
         }
+        capture.onLevel = { [weak self] level in
+            Task { @MainActor in
+                // A level still in flight when capture stopped must not light the orb again.
+                guard let self, self.capture.isRunning else { return }
+                self.meter.value = level
+            }
+        }
         guard !teardownRequested else {
-            capture.stop()
+            stopCapture()
             return
         }
 
@@ -253,7 +265,7 @@ final class DictationSession: ObservableObject {
             return fail(Self.unreachableMessage)
         }
         guard !teardownRequested else {
-            capture.stop()
+            stopCapture()
             return
         }
         let credentials: SpeechCredentials
@@ -265,7 +277,7 @@ final class DictationSession: ObservableObject {
         }
         guard !credentials.apiKey.isEmpty else {
             phase = .unavailable(.notConfigured(speechProvider))
-            capture.stop()
+            stopCapture()
             return
         }
 
@@ -273,7 +285,7 @@ final class DictationSession: ObservableObject {
         let context = await Self.value(of: contextTask, before: min(createdAt + Self.contextDeadline, deadline))
             ?? contextSource.recognitionContext(reading: recognitionReading, repositoryTerms: repositoryTerms)
         guard !teardownRequested else {
-            capture.stop()
+            stopCapture()
             return
         }
 
@@ -305,7 +317,7 @@ final class DictationSession: ObservableObject {
         }
         guard !teardownRequested else {
             await transcriber.cancel()
-            capture.stop()
+            stopCapture()
             return
         }
         switch outcome {
@@ -323,9 +335,16 @@ final class DictationSession: ObservableObject {
     }
 
     /// An admission failure: show it and release the microphone. No fallback (D1).
+    /// Every path that ends capture goes through here: the microphone is released and the
+    /// meter falls back to silence.
+    private func stopCapture() {
+        capture.stop()
+        meter.value = 0
+    }
+
     private func fail(_ message: String) {
         phase = .failed(message)
-        capture.stop()
+        stopCapture()
     }
 
     /// 上滑取消 / 未达长按就松手：不等终稿，尽快断开；在飞的取凭据与读语境一并取消。
@@ -336,7 +355,7 @@ final class DictationSession: ObservableObject {
         contextTask?.cancel()
         cancelReads()
         listenTask?.cancel()
-        capture.stop()
+        stopCapture()
         if let provider {
             Task { await provider.cancel() }
         }
@@ -365,7 +384,7 @@ final class DictationSession: ObservableObject {
         await startTask?.value
         keyTask?.cancel()
         contextTask?.cancel()
-        capture.stop()
+        stopCapture()
         await provider?.finish()
         if let task = listenTask {
             _ = try? await Self.withTimeout(2_000_000_000) { await task.value }
@@ -487,6 +506,14 @@ final class DictationSession: ObservableObject {
             return result
         }
     }
+}
+
+/// The microphone's loudness as the dictation session reports it: 0 in silence or with capture
+/// stopped, towards 1 with speech. Display only; nothing in recognition reads it.
+@MainActor
+@Observable
+final class DictationLevelMeter {
+    fileprivate(set) var value: Double = 0
 }
 
 /// One-shot resolution of `DictationSession.value(of:before:)`: whichever side comes first wins.

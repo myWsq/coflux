@@ -142,7 +142,7 @@ struct KeyCap: View {
     var systemImage: String?
     var style: KeyStyle = .normal
     var height: CGFloat = Theme.Metrics.keyHeight
-    /// The function keys' darker surface (the full keyboard's Claude row) instead of the input fill.
+    /// The function keys' darker surface (the full keyboard's function keys) instead of the input fill.
     var functionSurface = false
 
     var body: some View {
@@ -396,8 +396,8 @@ struct SlashKey: View {
 // MARK: - The dock
 
 /// The terminal page's dock: an optional secret-request bar over a fixed key row, pinned to the
-/// bottom of the content area. Typing lives on the 输入 toolbar item; talking on the row's
-/// microphone key (hold).
+/// bottom of the content area. Typing (tap) and talking (hold) live on the page's floating
+/// voice key (`VoiceKey`), which sits just above this dock.
 ///
 /// - Key row: the same keys whatever the agent is doing (user's call, 2026-11-10: a waiting
 ///   agent gets no banner and no option keys — its menu is answered with the ordinary keys).
@@ -416,17 +416,15 @@ struct TerminalInputArea: View {
     let onRestingHeight: (CGFloat) -> Void
     /// Open the secret request sheet of the active terminal.
     let onOpenSecret: () -> Void
-    /// The input key's tap: the compose layer with the system keyboard.
-    let onCompose: () -> Void
     /// `/` held: Claude's command panel, while the terminal runs Claude.
     var commandsEnabled = false
     var onCommands: () -> Void = {}
-    /// The input key's hold to talk (see `HoldToTalk`).
-    let onDictatePrewarm: () -> Void
-    let onDictateBegin: () -> Void
-    let onDictateMove: (CGPoint) -> Void
-    let onDictateEnd: () -> Void
-    let onDictateAbort: () -> Void
+    /// Room kept free at the secret-request bar's trailing end: the page's voice key floats
+    /// there, just above the dock.
+    var noticeTrailingInset: CGFloat = 0
+    /// The tall layout's dock: the window is wide enough for ten columns, so the rows also
+    /// carry 1 2 3 (Claude's menus), 粘贴, ^R and ^L.
+    var wide = false
 
     private var sender: TerminalKeySender {
         TerminalKeySender(client: client, task: task)
@@ -452,7 +450,8 @@ struct TerminalInputArea: View {
         // last line: the notice never resizes the terminal (D13).
         .overlay(alignment: .top) {
             notice
-                .padding(.horizontal, Self.sideInset)
+                .padding(.leading, Self.sideInset)
+                .padding(.trailing, Self.sideInset + noticeTrailingInset)
                 .alignmentGuide(.top) { $0[.bottom] }
         }
     }
@@ -478,7 +477,7 @@ struct TerminalInputArea: View {
     /// held, `/` opens Claude's command panel, and where it sat among ^C and ^D it was held by
     /// mistake):
     ///
-    ///     esc  tab  🎤  /   ↑  ⌫  ⏎
+    ///     esc  tab  ␣   /   ↑  ⌫  ⏎
     ///     ^C   ^D   ⇧⇥   ←   ↓  →  ⏎
     private var keyRows: some View {
         let height = Theme.Metrics.keyHeight
@@ -487,8 +486,13 @@ struct TerminalInputArea: View {
         // sizing the keys from the dock's own measured width fed back into that width and spun
         // SwiftUI in an endless layout loop until the watchdog killed the app (seen on the Duo).
         return GeometryReader { proxy in
-            let column = max(0, (proxy.size.width - spacing * 6) / 7)
-            keyColumns(column: column, height: height, spacing: spacing)
+            let count: CGFloat = wide ? 10 : 7
+            let column = max(0, (proxy.size.width - spacing * (count - 1)) / count)
+            if wide {
+                wideKeyColumns(column: column, height: height, spacing: spacing)
+            } else {
+                keyColumns(column: column, height: height, spacing: spacing)
+            }
         }
         .frame(height: height * 2 + spacing)
     }
@@ -502,8 +506,10 @@ struct TerminalInputArea: View {
                         TerminalKey(sender: sender, label: "esc") { "\u{1b}" }
                         TerminalKey(sender: sender, label: "tab") { "\t" }
                     }
-                    micKey(height: height)
-                        .frame(width: column)
+                    terminalKeys {
+                        TerminalKey(sender: sender, label: "␣") { " " }
+                            .accessibilityLabel("空格")
+                    }
                     terminalKeys {
                         SlashKey(sender: sender, commandsEnabled: commandsEnabled, onCommands: onCommands)
                         RepeatKey(sender: sender, label: "↑") { sender.arrowBytes("A") }
@@ -531,34 +537,80 @@ struct TerminalInputArea: View {
         }
     }
 
+    /// Ten columns for the tall layout (owner's call, 2026-12-20):
+    ///
+    ///     esc  tab  ␣   /    1    2   3  ↑  ⌫  ⏎
+    ///     ^C   ^D   ⇧⇥  粘贴  ^R  ^L  ←  ↓  →  ⏎
+    private func wideKeyColumns(column: CGFloat, height: CGFloat, spacing: CGFloat) -> some View {
+        HStack(spacing: spacing) {
+            VStack(spacing: spacing) {
+                HStack(spacing: spacing) {
+                    terminalKeys {
+                        TerminalKey(sender: sender, label: "esc") { "\u{1b}" }
+                        TerminalKey(sender: sender, label: "tab") { "\t" }
+                    }
+                    terminalKeys {
+                        TerminalKey(sender: sender, label: "␣") { " " }
+                            .accessibilityLabel("空格")
+                    }
+                    terminalKeys {
+                        SlashKey(sender: sender, commandsEnabled: commandsEnabled, onCommands: onCommands)
+                        TerminalKey(sender: sender, label: "1") { "1" }
+                        TerminalKey(sender: sender, label: "2") { "2" }
+                        TerminalKey(sender: sender, label: "3") { "3" }
+                        RepeatKey(sender: sender, label: "↑") { sender.arrowBytes("A") }
+                        RepeatKey(sender: sender, systemImage: "delete.left") { "\u{7f}" }
+                            .accessibilityLabel("删除")
+                    }
+                }
+                HStack(spacing: spacing) {
+                    terminalKeys {
+                        TerminalKey(sender: sender, label: "^C", style: .destructive) { "\u{03}" }
+                        TerminalKey(sender: sender, label: "^D") { "\u{04}" }
+                        TerminalKey(sender: sender, label: "⇧⇥") { "\u{1b}[Z" }
+                            .accessibilityLabel("Shift Tab，切换模式")
+                        pasteKey(height: height)
+                        TerminalKey(sender: sender, label: "^R") { "\u{12}" }
+                        TerminalKey(sender: sender, label: "^L") { "\u{0c}" }
+                        RepeatKey(sender: sender, label: "←") { sender.arrowBytes("D") }
+                        RepeatKey(sender: sender, label: "↓") { sender.arrowBytes("B") }
+                        RepeatKey(sender: sender, label: "→") { sender.arrowBytes("C") }
+                    }
+                }
+            }
+            terminalKeys {
+                TerminalKey(sender: sender, systemImage: "return", style: .enter, height: height * 2 + spacing) { "\r" }
+                    .accessibilityLabel("回车")
+            }
+            .frame(width: column)
+        }
+    }
+
+    /// 粘贴: an image on the clipboard is uploaded, text is pasted (`TerminalKeySender.paste`).
+    private func pasteKey(height: CGFloat) -> some View {
+        let sender = sender
+        return Button {
+            let pasteboard = UIPasteboard.general
+            if pasteboard.hasImages || !pasteboard.hasStrings {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+            sender.paste()
+        } label: {
+            KeyCap(label: "粘贴", height: height)
+        }
+        .buttonStyle(KeyPressStyle())
+        .disabled(sender.uploading)
+        .accessibilityLabel("粘贴")
+    }
+
     /// A `Group`, not a stack: its modifiers land on each key, so every key keeps an equal share
-    /// of the row's width with the microphone key.
+    /// of the row's width.
     private func terminalKeys(@ViewBuilder _ keys: () -> some View) -> some View {
         Group {
             keys()
         }
         .disabled(sender.sessionID == nil)
         .opacity(sender.sessionID == nil ? 0.45 : 1)
-    }
-
-    /// Hold to talk (the dictation overlay covers the page; slide onto 发送 / 取消 or lift for
-    /// the confirm state). A tap only answers with a light haptic: talking needs the hold.
-    /// Tap: type (the compose layer with the system keyboard). Hold: talk.
-    private func micKey(height: CGFloat) -> some View {
-        KeyCap(systemImage: "mic.fill", height: height)
-            .onTapGesture { onCompose() }
-            .modifier(HoldToTalk(
-                onPrewarm: onDictatePrewarm,
-                onBegin: onDictateBegin,
-                onMove: onDictateMove,
-                onEnd: onDictateEnd,
-                onAbort: onDictateAbort
-            ))
-            .accessibilityElement()
-            .accessibilityLabel("输入")
-            .accessibilityHint("轻点打字，按住说话")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { onCompose() }
     }
 }
 
@@ -829,6 +881,9 @@ struct TerminalComposeOverlay: View {
     let onSend: () -> Bool
     /// 相册 shortcut: the picked image is uploaded to the terminal.
     let onPhoto: (Data, String?) -> Void
+    /// The layer started to go: its blur fades and the keyboard begins to fall. `onDismiss`
+    /// follows once both are done.
+    var onClosing: () -> Void = {}
     let onDismiss: () -> Void
     @FocusState private var focused: Bool
     /// 自绘淡入淡出（呈现层动画已禁）：毛玻璃强度与卡片透明度同步渐变
@@ -952,6 +1007,7 @@ struct TerminalComposeOverlay: View {
     /// 提前拆会把淡出中的模糊和下落中的键盘硬切掉——"结尾一卡"的根因（真机踩过）。
     private func fadeOutAndDismiss() {
         focused = false
+        onClosing()
         withAnimation(.easeIn(duration: 0.12)) { appeared = false }
         Task {
             try? await Task.sleep(for: .milliseconds(320))

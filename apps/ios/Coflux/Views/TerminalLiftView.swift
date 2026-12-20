@@ -3,7 +3,7 @@ import UIKit
 
 /// How the tall layout's keyboard lies over the terminal: the height of the terminal's bottom
 /// it covers once it has settled, and the slide that takes it there. The page reads it from the
-/// keyboard's notification (`WorkspaceDetailView.keyboardChanged`) and gives it to every terminal
+/// keyboard's reveal (`WorkspaceDetailView.applyTallReveal`) and gives it to every terminal
 /// view it shows; each one moves on it by itself (`TerminalLiftView`).
 struct TerminalKeyboardCover: Equatable {
     var height: CGFloat
