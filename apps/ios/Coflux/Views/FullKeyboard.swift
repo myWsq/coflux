@@ -57,7 +57,9 @@ struct FullTerminalKeyboard: View {
                 sender: sender,
                 keyHeight: Self.keyHeight,
                 onSent: onKeySent,
-                onSlashHold: commandsEnabled ? onCommands : nil
+                onSlashHold: commandsEnabled ? onCommands : nil,
+                onPullDrag: onPullDrag,
+                onPullDragEnd: onPullDragEnd
             )
             .frame(height: FullKeyBlockView.height(keyHeight: Self.keyHeight))
         }
@@ -120,7 +122,8 @@ struct FullTerminalKeyboard: View {
         .frame(height: height)
         // A drag down on this row pushes the keyboard back into the dock, under the finger.
         .simultaneousGesture(
-            DragGesture(minimumDistance: 10)
+            // Global coordinates: the keyboard moves under the finger.
+            DragGesture(minimumDistance: 10, coordinateSpace: .global)
                 .onChanged { onPullDrag($0.translation.height) }
                 .onEnded { onPullDragEnd($0.predictedEndTranslation.height) }
         )
@@ -159,6 +162,8 @@ private struct FullKeyBlock: UIViewRepresentable {
     let keyHeight: CGFloat
     let onSent: () -> Void
     let onSlashHold: (() -> Void)?
+    let onPullDrag: (CGFloat) -> Void
+    let onPullDragEnd: (CGFloat) -> Void
 
     func makeUIView(context: Context) -> FullKeyBlockView {
         FullKeyBlockView()
@@ -174,6 +179,8 @@ private struct FullKeyBlock: UIViewRepresentable {
             onSent()
         }
         view.onSlashHold = onSlashHold
+        view.onPullDrag = onPullDrag
+        view.onPullDragEnd = onPullDragEnd
     }
 
     static func dismantleUIView(_ view: FullKeyBlockView, coordinator: ()) {
@@ -374,6 +381,12 @@ final class FullKeyBlockView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         isMultipleTouchEnabled = true
+        pullPan.maximumNumberOfTouches = 1
+        // Keys send the moment a finger lands: the recogniser must not hold touches back.
+        pullPan.delaysTouchesBegan = false
+        pullPan.delaysTouchesEnded = false
+        pullPan.cancelsTouchesInView = true
+        addGestureRecognizer(pullPan)
         backgroundColor = .clear
         caps = Self.slots.map { FullKeyCapView(key: $0.key) }
         caps.forEach(addSubview)
@@ -467,6 +480,41 @@ final class FullKeyBlockView: UIView {
     }
 
     /// Drops every finger as if the system cancelled them.
+    // MARK: Pull drag
+
+    /// A downward drag over the block pushes the keyboard back into the dock, under the finger:
+    /// its vertical translation so far in window coordinates, then its predicted end.
+    var onPullDrag: ((CGFloat) -> Void)?
+    var onPullDragEnd: ((CGFloat) -> Void)?
+    private lazy var pullPan = UIPanGestureRecognizer(target: self, action: #selector(pullPanChanged))
+
+    /// Only a drag that sets off mostly downwards.
+    override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+        guard recognizer === pullPan else { return super.gestureRecognizerShouldBegin(recognizer) }
+        let velocity = pullPan.velocity(in: nil)
+        return velocity.y > 0 && velocity.y > abs(velocity.x) * 1.5
+    }
+
+    @objc private func pullPanChanged(_ pan: UIPanGestureRecognizer) {
+        let translation = pan.translation(in: nil).y
+        switch pan.state {
+        case .began:
+            // The key under the finger has already been sent (keys answer on touch-down); the
+            // rest of the touch, repeats included, stops here.
+            cancelAllTouches()
+            onPullDrag?(translation)
+        case .changed:
+            onPullDrag?(translation)
+        case .ended:
+            // Where a flick would carry on to, as SwiftUI predicts a drag's end.
+            onPullDragEnd?(translation + pan.velocity(in: nil).y * 0.25)
+        case .cancelled, .failed:
+            onPullDragEnd?(translation)
+        default:
+            break
+        }
+    }
+
     func cancelAllTouches() {
         for entry in tracked.values {
             entry.stopTimers()

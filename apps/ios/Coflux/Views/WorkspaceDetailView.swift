@@ -714,7 +714,7 @@ struct WorkspaceDetailView: View {
         )
         // Open tall, a drag up on the dock pulls the full keyboard out of it, under the finger.
         .simultaneousGesture(
-            DragGesture(minimumDistance: 10)
+            DragGesture(minimumDistance: 10, coordinateSpace: .global)
                 .onChanged { value in
                     guard layout == .tall else { return }
                     tallDragChanged(value.translation.height)
