@@ -89,6 +89,10 @@ private struct FullKeyBlock: UIViewRepresentable {
             Self.press(key, modifiers: modifiers, repeated: repeated, sender: sender)
             onSent()
         }
+        view.onLand = {
+            Self.haptic.impactOccurred()
+            Self.haptic.prepare()
+        }
         view.onSlashHold = onSlashHold
         view.onPullDrag = onPullDrag
         view.onPullDragEnd = onPullDragEnd
@@ -98,12 +102,12 @@ private struct FullKeyBlock: UIViewRepresentable {
         view.cancelAllTouches()
     }
 
-    /// One generator for the block, kept prepared: keys send on touch-down, and a generator made
-    /// at the press wakes the Taptic Engine late, so the tap is felt after the key (2026-11-30).
+    /// One generator for the block, kept prepared and played as a finger lands (`onLand`): a
+    /// generator made at the press wakes the Taptic Engine late, so the tap is felt after the key
+    /// (2026-11-30).
     private static let haptic = UIImpactFeedbackGenerator(style: .light)
 
-    /// Encodes with the active terminal's modes as they are now, then sends. The first press
-    /// of a key plays the light haptic; a held key's repeats do not.
+    /// Encodes with the active terminal's modes as they are now, then sends.
     private static func press(
         _ key: FullKey,
         modifiers: FullKeyModifiers,
@@ -114,9 +118,6 @@ private struct FullKeyBlock: UIViewRepresentable {
         let taskID = sender.task?.id
         if key == .paste {
             guard sender.sessionID != nil, !sender.uploading else { return }
-            // Pasted text plays the keys' haptic itself; every other outcome plays it here.
-            let pasteboard = UIPasteboard.general
-            if pasteboard.hasImages || !pasteboard.hasStrings { haptic.impactOccurred() }
             sender.paste()
             return
         }
@@ -127,10 +128,6 @@ private struct FullKeyBlock: UIViewRepresentable {
                   applicationCursor: taskID.map { registry.applicationCursor(taskID: $0) } ?? false,
                   keyboardEnhanced: taskID.map { registry.keyboardEnhanced(taskID: $0) } ?? false
               ) else { return }
-        if !repeated {
-            haptic.impactOccurred()
-            haptic.prepare()
-        }
         sender.client.sendInput(sessionID: sessionID, bytes)
     }
 }
@@ -147,20 +144,22 @@ private struct FullKeyBlock: UIViewRepresentable {
 ///     ⇧ z x c v b n m , . / ↑ 粘贴
 ///     ctrl ⌥ space ← ↓ →
 ///
-/// - A key sends the moment its finger lands, once, as on a hardware keyboard, so fast typing
-///   keeps its order and nothing waits for a lift. Sliding never cancels a key: nothing on this
-///   keyboard starts with a swipe. (It sent on release and cancelled a key whose finger slid 6 pt
-///   off, which reordered fast two-thumb typing and dropped keys on a thumb roll — 2026-11-30.)
-///   A modifier stays held wherever the finger goes.
-/// - ⌫ and the arrows send on landing and, held for 0.35 s, every 80 ms after that (`RepeatKey`'s
-///   timing).
+/// - A key sends when its finger lifts, or sooner, the moment another finger lands, so fast
+///   typing and thumb rolls keep their order (the system keyboard's rule). Its haptic and its
+///   pressed look come on landing. Sliding sideways never cancels a key. (Until 2026-12-20 keys
+///   sent on landing, which typed a character at the start of every drag that puts the keyboard
+///   away; before 2026-11-30 they sent on release only and dropped a key whose finger slid 6 pt.)
+/// - A flick up on a letter, number or symbol key types its shifted character.
+/// - A drag down anywhere puts the keyboard away (`onPullDrag`) and types nothing.
+/// - ⌫ and the arrows send on lift too and, held for 0.35 s, start repeating every 80 ms
+///   (`RepeatKey`'s timing).
 /// - Modifiers (D7): each is off, once or locked, and held while a finger is on it. A tap turns
 ///   off into once; a second tap within 300 ms locks; a later tap, or a tap on a lock, turns it
 ///   off. A key sent while a modifier is held applies it and uses that hold, and lifting a used
 ///   hold leaves the modifier as it was. Every key sent clears the once modifiers.
 /// - Space only types a space; talking is the page's floating voice key.
-/// - `/` (with `onSlashHold` set) is the one key that decides on lift: held for
-///   `SlashKey.holdDelay` it calls `onSlashHold` and types nothing, otherwise lifting types it.
+/// - `/` (with `onSlashHold` set) held for `SlashKey.holdDelay` calls `onSlashHold` and types
+///   nothing.
 final class FullKeyBlockView: UIView {
     /// The grid's width in columns: a letter key takes 4.
     static let columns: CGFloat = 58
@@ -250,6 +249,14 @@ final class FullKeyBlockView: UIView {
         var cancelled = false
         /// A modifier hold that applied to a key: lifting leaves the modifier as it was.
         var used = false
+        /// A key that has landed and not sent yet.
+        var pending = false
+        /// The modifiers that applied when the key landed: the ones it sends with.
+        var modifiers = FullKeyModifiers()
+        /// Where the finger landed, for the flick up.
+        var start = CGPoint.zero
+        /// Landing order: pending keys send in it.
+        var order = 0
         var timers: [Task<Void, Never>] = []
 
         init(slot: Int) {
@@ -283,6 +290,8 @@ final class FullKeyBlockView: UIView {
 
     /// A key was sent: the key, the modifiers that apply, and whether it is a held key's repeat.
     var onPress: (FullKey, FullKeyModifiers, Bool) -> Void = { _, _, _ in }
+    /// A finger landed on a key that will send: the haptic.
+    var onLand: () -> Void = {}
     /// `/` held: Claude's command panel. Nil leaves `/` a plain key.
     var onSlashHold: (() -> Void)?
 
@@ -372,9 +381,25 @@ final class FullKeyBlockView: UIView {
         refresh()
     }
 
-    /// A finger that slides is still on its key: nothing to do. Overridden so the moves are not
-    /// passed up to a responder that never saw the touch begin.
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    /// How far up a finger travels before its key types the shifted character.
+    private static let flickDistance: CGFloat = 16
+
+    /// A finger that slides is still on its key. A slide up far enough is a flick: the key sends
+    /// its shifted character now.
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        for touch in touches {
+            guard let entry = tracked[ObjectIdentifier(touch)], entry.pending, !entry.cancelled else { continue }
+            switch Self.slots[entry.slot].key {
+            case .letter, .character:
+                let point = touch.location(in: self)
+                let rise = entry.start.y - point.y
+                guard rise > Self.flickDistance, rise > abs(point.x - entry.start.x) * 1.2 else { continue }
+                commit(entry, shifted: true)
+            default:
+                continue
+            }
+        }
+    }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
@@ -418,8 +443,7 @@ final class FullKeyBlockView: UIView {
         let translation = pan.translation(in: nil).y
         switch pan.state {
         case .began:
-            // The key under the finger has already been sent (keys answer on touch-down); the
-            // rest of the touch, repeats included, stops here.
+            // The key under the finger has not sent yet, and now never will.
             cancelAllTouches()
             onPullDrag?(translation)
         case .changed:
@@ -442,22 +466,56 @@ final class FullKeyBlockView: UIView {
         refresh()
     }
 
-    /// A finger lands: every key but a modifier, ⇪ and a `/` that may open the command panel
-    /// sends now.
+    /// A finger lands. The keys still waiting send first, so order is the order of landing; then
+    /// this one waits for its lift (a modifier and ⇪ act on lift as before).
     private func begin(_ touch: UITouch) {
         guard isActive, let index = slotIndex(at: touch.location(in: self)) else { return }
+        commitPending()
         let entry = TrackedTouch(slot: index)
         tracked[ObjectIdentifier(touch)] = entry
         let key = Self.slots[index].key
         switch key {
         case .modifier, .capsLock:
-            break
-        case Self.slashKey where onSlashHold != nil:
-            scheduleSlashHold(entry)
+            return
         default:
-            send(key, repeated: false)
-            if key.repeats { scheduleRepeat(entry, key: key) }
+            break
         }
+        landings += 1
+        entry.order = landings
+        entry.start = touch.location(in: self)
+        entry.pending = true
+        entry.modifiers = FullKeyModifiers(
+            shift: applies(.shift), ctrl: applies(.control), alt: applies(.option)
+        )
+        // The held modifiers are spent on this key, even if they lift before it does.
+        for other in tracked.values where !other.cancelled {
+            if case .modifier = Self.slots[other.slot].key { other.used = true }
+        }
+        onLand()
+        if key == Self.slashKey, onSlashHold != nil {
+            scheduleSlashHold(entry)
+        } else if key.repeats {
+            scheduleRepeat(entry, key: key)
+        }
+    }
+
+    private var landings = 0
+
+    /// Sends every key that is still waiting, in landing order.
+    private func commitPending() {
+        for entry in tracked.values.filter({ $0.pending && !$0.cancelled }).sorted(by: { $0.order < $1.order }) {
+            commit(entry)
+        }
+    }
+
+    /// Sends a waiting key, once. `shifted` is the flick up.
+    private func commit(_ entry: TrackedTouch, shifted: Bool = false) {
+        guard entry.pending, !entry.cancelled else { return }
+        entry.pending = false
+        entry.stopTimers()
+        var modifiers = entry.modifiers
+        if shifted { modifiers.shift = true }
+        send(Self.slots[entry.slot].key, modifiers: modifiers, repeated: false)
     }
 
     /// `/` held for the hold delay: the finger is spent on Claude's command panel, and lifting it
@@ -473,31 +531,33 @@ final class FullKeyBlockView: UIView {
         })
     }
 
-    /// A finger lifts: a modifier or ⇪ takes its tap, a `/` that did not open the panel types.
+    /// A finger lifts: a modifier or ⇪ takes its tap, a key still waiting sends.
     private func end(_ entry: TrackedTouch) {
-        entry.stopTimers()
-        guard !entry.cancelled else { return }
-        let key = Self.slots[entry.slot].key
-        switch key {
+        guard !entry.cancelled else {
+            entry.stopTimers()
+            return
+        }
+        switch Self.slots[entry.slot].key {
         case .modifier(let modifier):
             if !entry.used { tapModifier(modifier) }
         case .capsLock:
             toggleCapsLock()
-        case Self.slashKey where onSlashHold != nil:
-            send(key, repeated: false)
         default:
-            break
+            commit(entry)
         }
+        entry.stopTimers()
     }
 
-    /// ⌫ or an arrow held past the hold delay repeats until the finger lifts. The first press
-    /// was sent on landing.
+    /// ⌫ or an arrow held past the hold delay starts repeating until the finger lifts; lifted
+    /// before that, it sends once like any key.
     private func scheduleRepeat(_ entry: TrackedTouch, key: FullKey) {
         let interval = Duration.seconds(RepeatKey.repeatInterval)
-        entry.timers.append(Task { [weak self] in
+        entry.timers.append(Task { [weak self, weak entry] in
             try? await Task.sleep(for: RepeatKey.holdDelay)
-            while !Task.isCancelled, let self {
-                self.send(key, repeated: true)
+            while !Task.isCancelled, let self, let entry, !entry.cancelled {
+                let first = entry.pending
+                entry.pending = false
+                self.send(key, modifiers: entry.modifiers, repeated: !first)
                 try? await Task.sleep(for: interval)
             }
         })
@@ -536,10 +596,14 @@ final class FullKeyBlockView: UIView {
         latches[.shift] = latch(.shift) == .locked ? .off : .locked
     }
 
-    /// Sends `key` with the modifiers that apply now, then clears the once modifiers and marks
-    /// the held ones used.
+    /// Sends `key` with the modifiers that apply now (VoiceOver's activation).
     private func send(_ key: FullKey, repeated: Bool) {
         let modifiers = FullKeyModifiers(shift: applies(.shift), ctrl: applies(.control), alt: applies(.option))
+        send(key, modifiers: modifiers, repeated: repeated)
+    }
+
+    /// Sends `key`, then clears the once modifiers and marks the held ones used.
+    private func send(_ key: FullKey, modifiers: FullKeyModifiers, repeated: Bool) {
         onPress(key, modifiers, repeated)
         for modifier in FullKeyModifier.allCases where latch(modifier) == .once {
             latches[modifier] = .off
@@ -656,8 +720,17 @@ private final class FullKeyCapView: UIView {
             main.text = "esc"
             main.font = Theme.Fonts.FullKeyboard.function
         case .paste:
-            main.text = "粘贴"
-            main.font = Theme.Fonts.FullKeyboard.function
+            // The outline clipboard, drawn in the label's colour.
+            let symbol = UIImage(
+                systemName: "clipboard",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .regular)
+            )
+            if let symbol {
+                main.attributedText = NSAttributedString(attachment: NSTextAttachment(image: symbol))
+            } else {
+                main.text = "粘贴"
+                main.font = Theme.Fonts.FullKeyboard.function
+            }
         case .tab:
             main.text = "tab"
             main.font = Theme.Fonts.FullKeyboard.function
