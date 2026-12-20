@@ -102,8 +102,12 @@ struct TerminalHostView: UIViewRepresentable {
     /// 离底态变化上报（plan 056）：true = 已在底部。详情页据此显隐滚到底浮键
     var onAtBottomChanged: ((Bool) -> Void)?
     /// The keyboard the system presents while this view is first responder (the tall layout's
-    /// `TerminalKeyboardPanel`); nil keeps the system keyboard away (plan 053).
+    /// keyboard was one until 2026-12-20; no layout passes one now); nil keeps the system
+    /// keyboard away (plan 053).
     var keyboard: UIView?
+    /// The tall layout: the terminal is lifted clear of the page's full keyboard, so its top
+    /// may go under the top bar.
+    var ridesKeyboard = false
     /// How the tall layout's keyboard lies over this terminal: the view lifts itself clear of
     /// it, as far as its content needs and without changing size (`TerminalLiftView`).
     var keyboardCover = TerminalKeyboardCover.none
@@ -171,7 +175,7 @@ struct TerminalHostView: UIViewRepresentable {
         // answer with a top content inset: the rows would slide back down inside the view. The
         // tall layout's terminal lies inside the safe area at rest, so nothing changes there;
         // the other layouts keep the default.
-        let insets: UIScrollView.ContentInsetAdjustmentBehavior = keyboard == nil ? .automatic : .never
+        let insets: UIScrollView.ContentInsetAdjustmentBehavior = ridesKeyboard ? .never : .automatic
         if uiView.contentInsetAdjustmentBehavior != insets { uiView.contentInsetAdjustmentBehavior = insets }
         liftView.setCover(keyboardCover)
         guard coordinator.isOwner() else { return }

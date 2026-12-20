@@ -7,9 +7,8 @@ import UIKit
 
 /// The tall layout's full-size terminal keyboard (mockup
 /// `wiki/plans/20261110-ios-inner-tall-keyboard-mockup.html`): a Mac layout whose keys send bytes
-/// straight to the active terminal, with no input method in between. It replaces the dock in
-/// `ShellLayout.tall`, where the system presents it in the keyboard's place as the terminal's
-/// input view (`TerminalKeyboardPanel`); the other layouts keep `TerminalInputArea`.
+/// straight to the active terminal, with no input method in between. In `ShellLayout.tall` it
+/// lies in the page over the dock (`WorkspaceDetailView.tallInput`) and is pulled up out of it.
 ///
 /// - The Claude row on top (SwiftUI keys): esc, ⇧⇥ 模式, ^C, 粘贴, 中文 (the compose layer) and
 ///   收起, which puts the keyboard away. It is the same whatever the agent is doing (D9).
@@ -23,6 +22,10 @@ struct FullTerminalKeyboard: View {
     let onCompose: () -> Void
     /// 收起: put the keyboard away.
     let onDismiss: () -> Void
+    /// A vertical drag on the top row: the page moves the keyboard with the finger
+    /// (translation), and settles it when the drag ends (predicted end translation).
+    var onPullDrag: (CGFloat) -> Void = { _ in }
+    var onPullDragEnd: (CGFloat) -> Void = { _ in }
     /// `/` held: Claude's command panel, while the terminal runs Claude.
     var commandsEnabled = false
     var onCommands: () -> Void = {}
@@ -115,14 +118,11 @@ struct FullTerminalKeyboard: View {
             }
         }
         .frame(height: height)
-        // A swipe down on this row puts the keyboard away, as a swipe up on the dock raised it.
+        // A drag down on this row pushes the keyboard back into the dock, under the finger.
         .simultaneousGesture(
-            DragGesture(minimumDistance: 24)
-                .onEnded { value in
-                    guard value.translation.height > 36,
-                          abs(value.translation.height) > abs(value.translation.width) else { return }
-                    onDismiss()
-                }
+            DragGesture(minimumDistance: 10)
+                .onChanged { onPullDrag($0.translation.height) }
+                .onEnded { onPullDragEnd($0.predictedEndTranslation.height) }
         )
     }
 
