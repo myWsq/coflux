@@ -16,6 +16,10 @@ enum FullKey: Equatable {
     case modifier(FullKeyModifier)
     /// ⇪: toggles ⇧ between off and locked.
     case capsLock
+    /// esc, at the number row's leading end.
+    case escape
+    /// 粘贴: the clipboard's text or image. The keyboard's owner pastes; no bytes of its own.
+    case paste
 
     /// ⌫ and the arrows repeat while held.
     var repeats: Bool {
@@ -57,7 +61,7 @@ struct FullKeyModifiers: Equatable {
 /// bytes. The one exception is ⇧⏎ / ⌥⏎ while the program pushed kitty keyboard flags, where the
 /// legacy `ESC CR` would be ambiguous.
 enum FullKeyEncoder {
-    /// The bytes for `key` under `modifiers`; nil sends nothing (the modifiers and ⇪ themselves).
+    /// The bytes for `key` under `modifiers`; nil sends nothing (the modifiers, ⇪ and 粘贴).
     /// `applicationCursor` is the terminal's DECCKM; `keyboardEnhanced` whether its program pushed
     /// any kitty keyboard flags.
     static func bytes(
@@ -97,7 +101,9 @@ enum FullKeyEncoder {
             let code = 1 + (modifiers.shift ? 1 : 0) + (modifiers.alt ? 2 : 0) + (modifiers.ctrl ? 4 : 0)
             if code > 1 { return "\u{1b}[1;\(code)\(arrow.letter)" }
             return (applicationCursor ? "\u{1b}O" : "\u{1b}[") + arrow.letter
-        case .modifier, .capsLock:
+        case .escape:
+            return "\u{1b}"
+        case .modifier, .capsLock, .paste:
             return nil
         }
     }

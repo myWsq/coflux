@@ -10,20 +10,17 @@ import UIKit
 /// straight to the active terminal, with no input method in between. In `ShellLayout.tall` it
 /// lies in the page over the dock (`WorkspaceDetailView.tallInput`) and is pulled up out of it.
 ///
-/// - The Claude row on top (SwiftUI keys): esc, ⇧⇥ 模式, ^C, 粘贴, 中文 (the compose layer) and
-///   收起, which puts the keyboard away. It is the same whatever the agent is doing (D9).
-/// - The five Mac rows below are one UIKit touch surface (`FullKeyBlockView`), so several fingers
-///   can press at once (hold ctrl, tap c) and keys send the moment a finger lands.
+/// - Five Mac rows, one UIKit touch surface (`FullKeyBlockView`), so several fingers can press at
+///   once (hold ctrl, tap c) and keys send the moment a finger lands. esc leads the number row,
+///   which has no ` or = (the owner dropped them), and 粘贴 sits in the corner above →. There is no row of shortcuts above them (it went on
+///   2026-12-20: ^C and ⇧⇥ are chords here, writing is the voice key's tap).
+/// - A drag down anywhere on it pushes it back into the dock.
 /// - `/` held opens Claude's command panel while the terminal runs Claude.
 struct FullTerminalKeyboard: View {
     let client: CofluxClient
     let task: Coflux_V1_Task?
-    /// 中文: the compose layer with the system keyboard.
-    let onCompose: () -> Void
-    /// 收起: put the keyboard away.
-    let onDismiss: () -> Void
-    /// A vertical drag on the top row: the page moves the keyboard with the finger
-    /// (translation), and settles it when the drag ends (predicted end translation).
+    /// A downward drag on the keys: the page moves the keyboard with the finger (translation),
+    /// and settles it when the drag ends (predicted end translation).
     var onPullDrag: (CGFloat) -> Void = { _ in }
     var onPullDragEnd: (CGFloat) -> Void = { _ in }
     /// `/` held: Claude's command panel, while the terminal runs Claude.
@@ -37,9 +34,9 @@ struct FullTerminalKeyboard: View {
     static let topPadding: CGFloat = 8
     static let bottomPadding: CGFloat = 8
 
-    /// The whole keyboard's height: the Claude row over the five Mac rows.
+    /// The whole keyboard's height: the five Mac rows.
     static var height: CGFloat {
-        topPadding + keyHeight + FullKeyBlockView.rowGap + FullKeyBlockView.height(keyHeight: keyHeight) + bottomPadding
+        topPadding + FullKeyBlockView.height(keyHeight: keyHeight) + bottomPadding
     }
 
     private var sender: TerminalKeySender {
@@ -51,106 +48,20 @@ struct FullTerminalKeyboard: View {
     }
 
     var body: some View {
-        VStack(spacing: FullKeyBlockView.rowGap) {
-            claudeRow
-            FullKeyBlock(
-                sender: sender,
-                keyHeight: Self.keyHeight,
-                onSent: onKeySent,
-                onSlashHold: commandsEnabled ? onCommands : nil,
-                onPullDrag: onPullDrag,
-                onPullDragEnd: onPullDragEnd
-            )
-            .frame(height: FullKeyBlockView.height(keyHeight: Self.keyHeight))
-        }
+        FullKeyBlock(
+            sender: sender,
+            keyHeight: Self.keyHeight,
+            onSent: onKeySent,
+            onSlashHold: commandsEnabled ? onCommands : nil,
+            onPullDrag: onPullDrag,
+            onPullDragEnd: onPullDragEnd
+        )
+        .frame(height: FullKeyBlockView.height(keyHeight: Self.keyHeight))
         .padding(.horizontal, TerminalInputArea.sideInset)
         .padding(.top, Self.topPadding)
         .padding(.bottom, Self.bottomPadding)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(Theme.background)
-    }
-
-    // MARK: Claude row
-
-    /// esc (9) · ⇧⇥ 模式 (12) · ^C (9) · 粘贴 (9) · 中文 (11) · 收起 (8), on the block's 58
-    /// columns. Talking is the page's floating voice key, above the keyboard. 收起 works whether
-    /// or not the terminal runs.
-    private var claudeRow: some View {
-        let height = Self.keyHeight
-        // The unit comes from the width offered, never from a measurement of the keys (the
-        // layout loop noted in `TerminalInputArea.keyRows`).
-        return GeometryReader { proxy in
-            let unit = proxy.size.width / FullKeyBlockView.columns
-            HStack(spacing: 0) {
-                HStack(spacing: 0) {
-                    slot(9, unit: unit) {
-                        TerminalKey(sender: sender, label: "esc", height: height, functionSurface: true) { "\u{1b}" }
-                            .accessibilityLabel("Escape")
-                    }
-                    slot(12, unit: unit) {
-                        TerminalKey(sender: sender, label: "⇧⇥ 模式", height: height, functionSurface: true) { "\u{1b}[Z" }
-                            .accessibilityLabel("Shift Tab，切换模式")
-                    }
-                    slot(9, unit: unit) {
-                        TerminalKey(sender: sender, label: "^C", style: .destructive, height: height, functionSurface: true) {
-                            "\u{03}"
-                        }
-                        .accessibilityLabel("Control C")
-                    }
-                    slot(9, unit: unit) {
-                        pasteKey(height: height)
-                    }
-                    slot(11, unit: unit) {
-                        Button(action: onCompose) {
-                            KeyCap(label: "中文", height: height, functionSurface: true)
-                        }
-                        .buttonStyle(KeyPressStyle())
-                        .accessibilityLabel("中文输入")
-                    }
-                }
-                .disabled(!running)
-                .opacity(running ? 1 : FullKeyBlockView.inertAlpha)
-                slot(8, unit: unit) {
-                    Button(action: onDismiss) {
-                        KeyCap(systemImage: "keyboard.chevron.compact.down", height: height, functionSurface: true)
-                    }
-                    .buttonStyle(KeyPressStyle())
-                    .accessibilityLabel("收起键盘")
-                }
-            }
-        }
-        .frame(height: height)
-        // A drag down on this row pushes the keyboard back into the dock, under the finger.
-        .simultaneousGesture(
-            // Global coordinates: the keyboard moves under the finger.
-            DragGesture(minimumDistance: 10, coordinateSpace: .global)
-                .onChanged { onPullDrag($0.translation.height) }
-                .onEnded { onPullDragEnd($0.predictedEndTranslation.height) }
-        )
-    }
-
-    private func slot(_ span: CGFloat, unit: CGFloat, @ViewBuilder _ key: () -> some View) -> some View {
-        key()
-            .padding(.horizontal, FullKeyBlockView.keyMargin)
-            .frame(width: max(0, unit * span))
-    }
-
-    /// 粘贴: an image on the clipboard is uploaded, text is pasted (`TerminalKeySender.paste`).
-    /// Pasted text already plays the keys' haptic; every other outcome plays it here.
-    private func pasteKey(height: CGFloat) -> some View {
-        let sender = sender
-        return Button {
-            let pasteboard = UIPasteboard.general
-            if pasteboard.hasImages || !pasteboard.hasStrings {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            }
-            sender.paste()
-        } label: {
-            KeyCap(label: "粘贴", height: height, functionSurface: true)
-        }
-        .buttonStyle(KeyPressStyle())
-        .disabled(sender.uploading)
-        .accessibilityLabel("粘贴")
     }
 }
 
@@ -201,6 +112,14 @@ private struct FullKeyBlock: UIViewRepresentable {
     ) {
         let registry = TerminalModeRegistry.shared
         let taskID = sender.task?.id
+        if key == .paste {
+            guard sender.sessionID != nil, !sender.uploading else { return }
+            // Pasted text plays the keys' haptic itself; every other outcome plays it here.
+            let pasteboard = UIPasteboard.general
+            if pasteboard.hasImages || !pasteboard.hasStrings { haptic.impactOccurred() }
+            sender.paste()
+            return
+        }
         guard let sessionID = sender.sessionID,
               let bytes = FullKeyEncoder.bytes(
                   for: key,
@@ -222,10 +141,10 @@ private struct FullKeyBlock: UIViewRepresentable {
 /// 58 columns and follows every finger itself, so a modifier held by one finger applies to a key
 /// tapped by another, as on a hardware keyboard.
 ///
-///     ` 1 2 3 4 5 6 7 8 9 0 - = ⌫
+///     esc 1 2 3 4 5 6 7 8 9 0 - ⌫
 ///     tab q w e r t y u i o p [ ] \
 ///     ⇪ a s d f g h j k l ; ' ⏎
-///     ⇧ z x c v b n m , . / ↑
+///     ⇧ z x c v b n m , . / ↑ 粘贴
 ///     ctrl ⌥ space ← ↓ →
 ///
 /// - A key sends the moment its finger lands, once, as on a hardware keyboard, so fast typing
@@ -238,8 +157,7 @@ private struct FullKeyBlock: UIViewRepresentable {
 /// - Modifiers (D7): each is off, once or locked, and held while a finger is on it. A tap turns
 ///   off into once; a second tap within 300 ms locks; a later tap, or a tap on a lock, turns it
 ///   off. A key sent while a modifier is held applies it and uses that hold, and lifting a used
-///   hold leaves the modifier as it was. Every key sent clears the once modifiers. ⇪ toggles ⇧
-///   between off and locked.
+///   hold leaves the modifier as it was. Every key sent clears the once modifiers.
 /// - Space only types a space; talking is the page's floating voice key.
 /// - `/` (with `onSlashHold` set) is the one key that decides on lift: held for
 ///   `SlashKey.holdDelay` it calls `onSlashHold` and types nothing, otherwise lifting types it.
@@ -276,17 +194,18 @@ final class FullKeyBlockView: UIView {
     }
 
     private static let rows: [[Item]] = [
-        characters([
-            ("`", "~"), ("1", "!"), ("2", "@"), ("3", "#"), ("4", "$"), ("5", "%"), ("6", "^"),
-            ("7", "&"), ("8", "*"), ("9", "("), ("0", ")"), ("-", "_"), ("=", "+"),
-        ]) + [.key(.backspace, span: 6)],
+        // No ` or = (dropped by the owner on 2026-12-20): esc takes the corner, as wide as tab.
+        [.key(.escape, span: 6)] + characters([
+            ("1", "!"), ("2", "@"), ("3", "#"), ("4", "$"), ("5", "%"), ("6", "^"),
+            ("7", "&"), ("8", "*"), ("9", "("), ("0", ")"), ("-", "_"),
+        ]) + [.key(.backspace, span: 8)],
         [.key(.tab, span: 6)] + letters("qwertyuiop") + characters([("[", "{"), ("]", "}"), ("\\", "|")]),
         [.key(.capsLock, span: 7)] + letters("asdfghjkl") + characters([(";", ":"), ("'", "\"")])
             + [.key(.enter, span: 7)],
-        // ↑ straight above ↓; no right ⇧, so the corner above → stays empty (mockup).
+        // ↑ straight above ↓; no right ⇧, so the corner above → takes 粘贴.
         [.key(.modifier(.shift), span: 8)] + letters("zxcvbnm")
             + characters([(",", "<"), (".", ">"), ("/", "?")])
-            + [.key(.arrow(.up), span: 5), .gap(5)],
+            + [.key(.arrow(.up), span: 5), .key(.paste, span: 5)],
         // Space centred on the board: 15 columns either side of it.
         [
             .key(.modifier(.control), span: 8), .key(.modifier(.option), span: 7), .key(.space, span: 28),
@@ -733,6 +652,12 @@ private final class FullKeyCapView: UIView {
         case .space:
             main.text = "space"
             main.font = Theme.Fonts.FullKeyboard.function
+        case .escape:
+            main.text = "esc"
+            main.font = Theme.Fonts.FullKeyboard.function
+        case .paste:
+            main.text = "粘贴"
+            main.font = Theme.Fonts.FullKeyboard.function
         case .tab:
             main.text = "tab"
             main.font = Theme.Fonts.FullKeyboard.function
@@ -873,6 +798,8 @@ private final class FullKeyAccessibilityElement: UIAccessibilityElement {
         case .modifier(.control): "Control"
         case .modifier(.option): "Option"
         case .capsLock: "大写锁定"
+        case .escape: "Escape"
+        case .paste: "粘贴"
         }
     }
 }

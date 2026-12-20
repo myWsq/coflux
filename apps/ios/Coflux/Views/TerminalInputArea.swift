@@ -142,7 +142,7 @@ struct KeyCap: View {
     var systemImage: String?
     var style: KeyStyle = .normal
     var height: CGFloat = Theme.Metrics.keyHeight
-    /// The function keys' darker surface (the full keyboard's Claude row) instead of the input fill.
+    /// The function keys' darker surface (the full keyboard's function keys) instead of the input fill.
     var functionSurface = false
 
     var body: some View {

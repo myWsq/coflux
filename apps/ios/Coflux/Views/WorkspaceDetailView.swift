@@ -77,7 +77,7 @@ struct WorkspaceDetailView: View {
     /// 「语音识别」 settings, opened from the dictation overlay's 「去设置」.
     @State private var showingSpeechSettings = false
     /// The tall layout's keyboard form: the full keyboard is out (true) or the page rests on the
-    /// dock. Kept across launches; it changes only when a drag or 收起 settles there.
+    /// dock. Kept across launches; it changes only when a drag settles there.
     @AppStorage("terminal.tallKeyboardExpanded") private var tallKeyboardExpanded = false
     /// How far the full keyboard's top edge has risen above the dock's: it follows the finger.
     @State private var tallReveal: CGFloat = 0
@@ -813,11 +813,6 @@ struct WorkspaceDetailView: View {
         FullTerminalKeyboard(
             client: client,
             task: activeTask,
-            onCompose: {
-                guard !dictationOverlayVisible else { return }
-                setComposing(true)
-            },
-            onDismiss: { setTallKeyboard(open: false) },
             onPullDrag: { tallDragChanged($0) },
             onPullDragEnd: { tallDragEnded($0) },
             commandsEnabled: runsClaude,
