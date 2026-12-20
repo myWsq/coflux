@@ -177,7 +177,7 @@ struct VoiceOrb: View {
             blob
                 .stroke(palette.rim, lineWidth: 0.8 + 0.5 * frame.rest)
             Image(systemName: glyph)
-                .font(.system(size: 21, weight: .semibold))
+                .font(.system(size: listening ? 21 : 18, weight: .semibold))
                 .foregroundStyle(palette.glyph)
                 .contentTransition(.symbolEffect(.replace))
                 // The glyph does not grow with the orb: it stays a mark, not a picture.
@@ -191,7 +191,10 @@ struct VoiceOrb: View {
         case .listening(.cancel): "xmark"
         case .listening(.send): "arrow.up"
         case .finalizing: "ellipsis"
-        default: "mic.fill"
+        case .listening: "mic.fill"
+        // At rest the glyph says what a tap does (type); it turns into the microphone once a
+        // hold begins.
+        case .rest, .away: "keyboard"
         }
     }
 }
