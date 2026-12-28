@@ -75,7 +75,7 @@ fi
 
 printf '%s\n' \
   '<coflux-session>' \
-  'You are running inside a coflux terminal. The user watches it from the coflux web/mobile app and can take it over at any time.' \
+  'You are running inside a coflux terminal. The user watches it from the Coflux desktop or iOS app and can take it over at any time.' \
   'Your coordinates (pass these ids to account CLI commands directly; do not look them up):' \
   "COFLUX_DEVICE_ID=${COFLUX_DEVICE_ID:-}" \
   "COFLUX_PROJECT_ID=${COFLUX_PROJECT_ID:-}" \

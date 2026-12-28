@@ -67,8 +67,8 @@ const RELEASE_STATEMENT_DOMAIN: &[u8] = b"coflux-runtime-release-v1\0";
 pub const RUNTIME_STORE_DIR: &str = "runtimes";
 pub const RUNTIME_BINARY: &str = "coflux-runtime";
 
-/// 编译期内置的发布公钥（来自提交的 `release-pubkey.hex`，公钥非密可提交）。
-/// 占位为全 0（无效点）→ 默认下载升级被拒；发布者用 `scripts/gen-keypair.mjs` 生成后换入并提交。
+/// Release public key baked in at compile time from the committed `release-pubkey.hex` (a public key is
+/// not a secret). `docs/RELEASING.md` covers how it is generated and what replacing it means.
 const BAKED_IN_PUBKEY_HEX: &str = include_str!("../release-pubkey.hex");
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);

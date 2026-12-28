@@ -155,9 +155,9 @@ jobs:
       - name: Git diff 格式检查
         run: git diff --check "$CI_DIFF_BASE" HEAD
 
-      # The Claude plugin delivery directory (integrations/claude-plugin) is collected whole by the
-      # myWsq/plugins marketplace at a pinned commit SHA. Its skills/ tree mirrors packages/cli/skills,
-      # the single source (the contract forbids symlinks); the two must not drift.
+      # The Claude plugin delivery directory (integrations/claude-plugin) is copied whole into
+      # Coflux.app by apps/desktop/scripts/stage-daemon.mjs. Its skills/ tree mirrors
+      # packages/cli/skills, the single source; the two must not drift.
       - name: Claude plugin skills mirror packages/cli/skills
         run: node scripts/sync-claude-plugin.mjs --check
 

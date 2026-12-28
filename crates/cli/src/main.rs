@@ -88,7 +88,7 @@ Commands for agents running in a Coflux terminal:
       Hand a well-bounded sub-task to the built-in executor and wait for its final reply and
       the files it changed. Each run is one-shot. Read-only unless --write, with one writing
       run per workspace at a time. It has no network and never commits. --title names the
-      progress card the user sees on this terminal. Needs Coflux.app on this machine.
+      progress card the user sees on this terminal. macOS only: Coflux.app or cofluxd hosts it.
   coflux workspace
       Print one JSON line: workspaceId (where your local commands land), path,
       owningWorkspaceId (the workspace this terminal belongs to) and moved.
@@ -97,7 +97,7 @@ Commands for agents running in a Coflux terminal:
       returned path explicitly in later tool calls.
   coflux workspace locate [path]
       Move this terminal to the workspace that owns path (default: the current directory),
-      registering a worktree of the same repository when needed. The plugin calls this.
+      registering a worktree of the same repository when needed. The agent hooks call this.
   coflux workspace forget <path>
       The worktree at path was deleted: move its terminals back to the main workspace and
       drop its record. Does not run git worktree remove.

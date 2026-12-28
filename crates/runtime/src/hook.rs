@@ -285,7 +285,7 @@ where
         if is_agent {
             return Ok(AgentResponse::err(
                 "400 Bad Request",
-                format!("请求体超过 {body_limit} 字节上限（命令 ≤ 16 KB、send 文本 ≤ 64 KB）"),
+                format!("请求体超过 {body_limit} 字节上限（命令与 send 文本均 ≤ 64 KB）"),
             ));
         }
         return Err(RequestError::BadRequest("body 超限".into()));

@@ -89,8 +89,8 @@ struct DeviceRouterParityTests {
         let fixture = try loadSharedRouterTraceFixture()
         #expect(fixture.schemaVersion == 1)
         #expect(!fixture.traces.isEmpty)
-        // Swift currently has only loopback transport. Remote control-grace and
-        // reconnect traces are exercised by the TypeScript native router suite.
+        // Traces that change the control connection (remote control grace and
+        // reconnect) run only in the TypeScript native router suite.
         for trace in fixture.traces where !trace.steps.contains(where: { $0.event == "setControlOnline" }) {
             try await run(trace)
         }

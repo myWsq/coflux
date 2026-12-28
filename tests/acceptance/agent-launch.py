@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory(prefix='coflux-launch-') as temp:
     shell = subprocess.Popen(['/bin/bash', '--noprofile', '--norc'], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     try:
         # A self-referencing user alias keeps its arguments and still reaches the wrapper.
-        shell.stdin.write(f'shopt -s expand_aliases\nalias codex="codex --yolo"\nsource "{ROOT}/crates/supervisor/src/shell/claude.sh"\nclaude "argument with spaces"\necho END\n')
+        shell.stdin.write(f'shopt -s expand_aliases\nalias codex="codex --yolo"\nsource "{ROOT}/crates/runtime/src/shell/claude.sh"\nclaude "argument with spaces"\necho END\n')
         shell.stdin.flush()
         lines = []
         while (line := shell.stdout.readline().strip()) != 'END':
@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory(prefix='coflux-launch-') as temp:
         for host_shell, wrapper in [('zsh', 'claude.sh'), ('fish', 'coflux.fish')]:
             executable = shutil.which(host_shell)
             if executable:
-                output = run([executable, '-c', 'source ' + shlex.quote(str(ROOT / 'crates/supervisor/src/shell' / wrapper)) + '; codex exec "argument with spaces"'])
+                output = run([executable, '-c', 'source ' + shlex.quote(str(ROOT / 'crates/runtime/src/shell' / wrapper)) + '; codex exec "argument with spaces"'])
                 assert output.splitlines()[0] == second and output.splitlines()[-1] == 'argument with spaces'
         assert (Path(first) / 'coflux').read_bytes() == original
         assert json.loads(run([str(Path(first) / 'coflux'), 'agent', 'prepare']))['directory'] == first
