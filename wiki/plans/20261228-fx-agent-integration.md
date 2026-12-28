@@ -445,3 +445,25 @@ signing and hot upgrade; none of them is touched, so it is not required.
 - By hand after release: a real fx session in a Coflux terminal (block,
   `/trust`, sidebar mark, reading view), a self-referencing alias, the new-tab
   entry, and the marks on the Duo.
+
+## Outcome
+
+- Status: APPROVE — 2026-12-28
+- Mode: subagent(opus), three concurrent work packages, no revision round
+- Packages, in merge order: `ios` (Milestone 4), `desktop` (Milestone 3), `rust-docs` (Milestones 1, 2 and 5). No conflicts.
+- Commits: `9668097d..1fbb6cb6`
+- Verification run:
+  - Zero-warning `cargo build`; `cargo test -p coflux-cli -p coflux-runtime` (65 + 358, with the `COFLUX_*` variables unset: three `shell_integration` tests fail inside a Coflux terminal, on the baseline too); desktop typecheck, 622 tests and build; skill mirror check; iOS device build without signing.
+  - Hook file: 51 checks with the built CLI in temporary profiles, every case of T2 among them. With a copy of the owner's `hooks.json` the result differs only by the four entries, and a second launch leaves it byte-identical. In a temporary profile one approval kept all hooks running over two more launches.
+  - fx itself (`0.0.21-91451fe`) ran the hooks through `fx hook test`, started by the launcher: the block on SessionStart and UserPromptSubmit, the deny on PreToolUse, silence for a subagent. A Codex selection saved by the CLI built before the change is still found.
+  - Conversations: on the owner's four largest logs (15 to 72 MB) the reading view finds prompts and prose, and the desktop and iOS dictation readers give identical entries. The locator scripts also ran under dash and on Debian.
+  - The zsh, bash and fish wrappers, with stand-in programs. The iOS mark, rendered and compared by eye with the source icon.
+- Deviations: none from the decisions. Cases T2 left open, settled by the executor and accepted:
+  - One of the four ids used twice, under another event, or in a group with other hooks is refused, because an edit could delete or double the user's hook.
+  - A symlinked `hooks.json` whose target already holds the entries is accepted without a write.
+  - An `fx` without a profile also loses inherited `COFLUX_AGENT_RUN` and `COFLUX_AGENT_BUNDLE`.
+- Follow-ups:
+  - Not exercised: an interactive fx session in a Coflux terminal (the sidebar mark and its states, the reading view, a resumed conversation), the new-tab entry, and the marks on the Duo.
+  - About 1 in 63 fx conversations has an id starting with `_` and gets no reading view and no conversation in dictation, until the centre accepts such ids (D8).
+  - After `coflux workspace enter`, the new block reaches fx through UserPromptSubmit, which compaction may summarise away; Codex restores it on its compaction event. Whether fx sends one was not checked.
+  - The deny reason still mentions Claude's `ExitWorktree` and Claude Code's own cleanup, which mean nothing to fx.
