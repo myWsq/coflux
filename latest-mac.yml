@@ -1,8 +1,8 @@
-version: 2.31.1
+version: 2.32.0
 files:
-  - url: https://dl.coflux.dev/releases/v2.31.1/coflux-2.31.1-arm64.zip
-    sha512: MYfB73CoDr4lFYYIdMFJ+/d03tcIUjAfaFGj3H9MTmrM80TDl8kcSshP3LYoK9XU0g8XssYOQS0bo6/mgodnew==
-    size: 190188957
-path: https://dl.coflux.dev/releases/v2.31.1/coflux-2.31.1-arm64.zip
-sha512: MYfB73CoDr4lFYYIdMFJ+/d03tcIUjAfaFGj3H9MTmrM80TDl8kcSshP3LYoK9XU0g8XssYOQS0bo6/mgodnew==
-releaseDate: '2026-12-19T03:51:33.613Z'
+  - url: https://dl.coflux.dev/releases/v2.32.0/coflux-2.32.0-arm64.zip
+    sha512: EO9xepP7YQhbzPt/nnxW7pBMHm3LK+Vm4l7/efW3EltCwZq2Tgj4RC7T/q3Ma/B7SxKZQsXmp+eHvnEXwpq7Sg==
+    size: 190198627
+path: https://dl.coflux.dev/releases/v2.32.0/coflux-2.32.0-arm64.zip
+sha512: EO9xepP7YQhbzPt/nnxW7pBMHm3LK+Vm4l7/efW3EltCwZq2Tgj4RC7T/q3Ma/B7SxKZQsXmp+eHvnEXwpq7Sg==
+releaseDate: '2026-12-28T10:29:08.173Z'
