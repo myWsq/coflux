@@ -71,6 +71,21 @@ const AGY_PLUGIN_DIR: &str = ".gemini/config/plugins/coflux";
 /// to someone else and is never written.
 const AGY_PLUGIN_MARKER: &str = ".coflux-managed";
 const AGY_HOOK_COMMAND: &str = r#"if [ -n "$COFLUX_AGENT_BUNDLE" ] && [ -x "$COFLUX_AGENT_BUNDLE/coflux" ]; then exec "$COFLUX_AGENT_BUNDLE/coflux" agent hook agy; else echo '{}'; fi"#;
+/// fx loads hooks only from its profile's `hooks.json` (and the repository), never for one session,
+/// so the launcher keeps four entries there. FROZEN, this command and every field of [`FX_HOOKS`]
+/// alike: fx approves the file by one hash over all its hooks, so changing any of them stops every
+/// fx hook the user has, their own included, until they run `/trust` again. Nothing here depends on
+/// the version: the command forwards to the bundle this run pinned in `COFLUX_AGENT_BUNDLE`, and
+/// does nothing where that variable is not set. It `exec`s, so the hook's direct parent is fx itself
+/// (see [`descends_from_run`]).
+const FX_HOOK_COMMAND: &str = r#"if [ -n "$COFLUX_AGENT_BUNDLE" ] && [ -x "$COFLUX_AGENT_BUNDLE/coflux" ]; then exec "$COFLUX_AGENT_BUNDLE/coflux" agent hook fx; fi"#;
+/// The four entries, frozen like [`FX_HOOK_COMMAND`]. The ids are how a later launch finds them.
+const FX_HOOKS: [FxHook; 4] = [
+    FxHook { event: "SessionStart", matcher: None, id: "coflux-session-start", timeout: 8 },
+    FxHook { event: "UserPromptSubmit", matcher: None, id: "coflux-prompt", timeout: 8 },
+    FxHook { event: "PreToolUse", matcher: Some("shell"), id: "coflux-worktree-guard", timeout: 8 },
+    FxHook { event: "SessionEnd", matcher: None, id: "coflux-session-end", timeout: 3 },
+];
 /// How many ancestors the agy hook walks looking for the run's agy (see [`descends_from_run`]).
 const AGY_ANCESTRY_DEPTH: usize = 32;
 const UNAVAILABLE_CONTEXT: &str = "<coflux-session>Coflux integration is unavailable. Run `coflux agent status` to inspect it; do not reuse old session coordinates.</coflux-session>";
@@ -261,6 +276,283 @@ fn ensure_agy_plugin() -> Result<(), String> {
         Err(error) => Err(error.to_string()),
     }
 }
+/// One entry of fx's `hooks.json`: a matcher group holding a single command.
+struct FxHook {
+    event: &'static str,
+    matcher: Option<&'static str>,
+    id: &'static str,
+    timeout: u64,
+}
+impl FxHook {
+    fn text(&self) -> String {
+        let matcher = self
+            .matcher
+            .map(|matcher| format!("\"matcher\":{},", json!(matcher)))
+            .unwrap_or_default();
+        format!(
+            r#"{{{matcher}"hooks":[{{"id":{},"type":"command","command":{},"timeout":{}}}]}}"#,
+            json!(self.id),
+            json!(FX_HOOK_COMMAND),
+            self.timeout
+        )
+    }
+    fn value(&self) -> Value {
+        serde_json::from_str(&self.text()).unwrap_or_default()
+    }
+    /// The entry as the only one of its event, laid out for a two-space `hooks` object.
+    fn member(&self) -> String {
+        format!("{}: [\n      {}\n    ]", json!(self.event), self.text())
+    }
+}
+/// fx's profile directory, if there is one. Another common program named `fx`, a JSON viewer, has
+/// none: without a profile the program about to start is not the agent.
+fn fx_profile() -> Option<PathBuf> {
+    let set = |key: &str| std::env::var_os(key).filter(|value| !value.is_empty());
+    set("FX_HOME")
+        .map(PathBuf::from)
+        .or_else(|| set("HOME").map(|home| PathBuf::from(home).join(".fx")))
+        .filter(|dir| dir.is_dir())
+}
+/// Ensure `<profile>/hooks.json` holds the four entries; `true` when this call wrote the file. The
+/// file is the user's: whatever is not understood in full is left untouched and reported.
+fn ensure_fx_hooks(profile: &Path) -> Result<bool, String> {
+    let settings = fs::read(profile.join("settings.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .unwrap_or_default();
+    if settings["experimental"]["hooks"] != true {
+        return Err(
+            "fx's hooks are off; `fx config set experimental.hooks true` turns them on".into(),
+        );
+    }
+    let path = profile.join("hooks.json");
+    let refuse = |reason: &str| format!("{} {reason}", path.display());
+    // Read through a symlink: one whose target already holds the entries needs no write.
+    let text = match fs::metadata(&path) {
+        Ok(meta) if meta.is_file() => Some(
+            fs::read_to_string(&path)
+                .map_err(|error| refuse(&format!("cannot be read: {error}")))?,
+        ),
+        Ok(_) => return Err(refuse("is not a regular file")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(refuse(&format!("cannot be read: {error}"))),
+    };
+    let Some(merged) = merge_fx_hooks(text.as_deref()).map_err(|reason| refuse(&reason))? else {
+        return Ok(false);
+    };
+    // A rename would replace a symlink with a file of its own, so only a regular file is written.
+    let mode = match (fs::symlink_metadata(&path), &text) {
+        (Ok(meta), Some(_)) if meta.file_type().is_file() => meta.permissions().mode() & 0o7777,
+        (Err(error), None) if error.kind() == io::ErrorKind::NotFound => 0o600,
+        _ => {
+            return Err(refuse(
+                "is a symlink or not a regular file; Coflux does not edit it",
+            ))
+        }
+    };
+    replace_file(&path, &merged, mode)
+        .map_err(|error| refuse(&format!("cannot be written: {error}")))?;
+    Ok(true)
+}
+/// [`atomic_write`] for a file that is not Coflux's own: it gets exactly `mode`, and its content is
+/// never readable by others on the way.
+fn replace_file(path: &Path, content: &str, mode: u32) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let temporary = path.with_extension(format!("{}.{}.tmp", std::process::id(), now()));
+    let result = (|| -> io::Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)?;
+        file.write_all(content.as_bytes())?;
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
+        file.sync_all()?;
+        fs::rename(&temporary, path)
+    })();
+    let _ = fs::remove_file(&temporary);
+    result
+}
+/// The text `hooks.json` must have, given the text it has (`None` when there is no file), or `None`
+/// when the four entries are already there. The edit is made on the text itself, because parsing and
+/// printing the file would reorder its keys: everything but the four entries keeps its exact bytes.
+/// The same change made on the parsed value then checks the result.
+fn merge_fx_hooks(text: Option<&str>) -> Result<Option<String>, String> {
+    const UNEDITABLE: &str = "has a layout Coflux does not edit";
+    let all = format!(
+        "{{\n    {}\n  }}",
+        FX_HOOKS
+            .iter()
+            .map(FxHook::member)
+            .collect::<Vec<_>>()
+            .join(",\n    ")
+    );
+    let Some(text) = text else {
+        return Ok(Some(format!("{{\n  \"hooks\": {all}\n}}\n")));
+    };
+    let mut expected: Value = serde_json::from_str(text).map_err(|_| "is not valid JSON")?;
+    if !expected.is_object() {
+        return Err("does not hold a JSON object".into());
+    }
+    if FX_HOOKS.iter().all(|hook| {
+        expected["hooks"][hook.event]
+            .as_array()
+            .is_some_and(|entries| entries.contains(&hook.value()))
+    }) {
+        return Ok(None);
+    }
+    let mut merged = text.to_string();
+    let root = json_space(text, 0).ok_or(UNEDITABLE)?;
+    if expected.get("hooks").is_none() {
+        merged = json_append(&merged, root, &format!("\"hooks\": {all}")).ok_or(UNEDITABLE)?;
+        expected["hooks"] = serde_json::from_str(&all).unwrap_or_default();
+    } else if !expected["hooks"]
+        .as_object()
+        .is_some_and(|events| events.values().all(Value::is_array))
+    {
+        return Err("has a `hooks` that is not an object of lists".into());
+    } else {
+        // Each step locates its place anew in the text the previous one produced.
+        for hook in &FX_HOOKS {
+            let places = fx_hook_places(&expected, hook.id);
+            let events = json_member(&merged, root, "hooks").ok_or(UNEDITABLE)?;
+            let list = json_member(&merged, events, hook.event);
+            match places.as_slice() {
+                [] => {
+                    let current = &mut expected["hooks"][hook.event];
+                    if let Some(entries) = current.as_array_mut() {
+                        entries.push(hook.value());
+                        let list = list.ok_or(UNEDITABLE)?;
+                        merged = json_append(&merged, list, &hook.text()).ok_or(UNEDITABLE)?;
+                    } else {
+                        *current = json!([hook.value()]);
+                        merged = json_append(&merged, events, &hook.member()).ok_or(UNEDITABLE)?;
+                    }
+                }
+                [(event, index)] if event == hook.event => {
+                    let entry = &mut expected["hooks"][hook.event][*index];
+                    if *entry == hook.value() {
+                        continue;
+                    }
+                    // Replacing a group that also holds the user's own command would delete it.
+                    if entry["hooks"].as_array().is_none_or(|all| all.len() != 1) {
+                        return Err(format!(
+                            "has the hook `{}` in one group with other hooks",
+                            hook.id
+                        ));
+                    }
+                    *entry = hook.value();
+                    let list = list.ok_or(UNEDITABLE)?;
+                    let children = json_children(&merged, list).ok_or(UNEDITABLE)?;
+                    let old = children.get(*index).ok_or(UNEDITABLE)?;
+                    merged.replace_range(old.value..old.end, &hook.text());
+                }
+                _ => {
+                    return Err(format!(
+                        "has the hook id `{}` more than once or under another event",
+                        hook.id
+                    ))
+                }
+            }
+        }
+    }
+    if serde_json::from_str::<Value>(&merged).ok().as_ref() != Some(&expected) {
+        return Err(UNEDITABLE.into());
+    }
+    Ok(Some(merged))
+}
+/// Every entry of a parsed `hooks.json` that holds a hook with this id: its event and its index.
+fn fx_hook_places(file: &Value, id: &str) -> Vec<(String, usize)> {
+    let mut places = Vec::new();
+    for (event, entries) in file["hooks"].as_object().into_iter().flatten() {
+        for (index, entry) in entries.as_array().into_iter().flatten().enumerate() {
+            let hooks = entry["hooks"].as_array();
+            if hooks.is_some_and(|hooks| hooks.iter().any(|hook| hook["id"] == id)) {
+                places.push((event.clone(), index));
+            }
+        }
+    }
+    places
+}
+/// One child of a JSON object or array, as offsets into the text: `after` is just past the bracket
+/// or comma before it, `start` its first byte (an object member's key), `value` its value's first
+/// byte and `end` just past its value.
+struct JsonChild {
+    key: Option<String>,
+    after: usize,
+    start: usize,
+    value: usize,
+    end: usize,
+}
+/// The children of the object or array that opens at `open`, in text already known to be JSON.
+fn json_children(text: &str, open: usize) -> Option<Vec<JsonChild>> {
+    let object = text.get(open..)?.starts_with('{');
+    let mut children = Vec::new();
+    let mut after = open + 1;
+    loop {
+        let start = json_space(text, after)?;
+        // JSON has no trailing comma, so only an empty container closes here.
+        if text.get(start..)?.starts_with(['}', ']']) {
+            return Some(children);
+        }
+        let (key, value) = if object {
+            let end = json_end(text, start)?;
+            let key = serde_json::from_str::<String>(text.get(start..end)?).ok()?;
+            let colon = json_space(text, end)?;
+            (Some(key), json_space(text, colon + 1)?)
+        } else {
+            (None, start)
+        };
+        let end = json_end(text, value)?;
+        children.push(JsonChild {
+            key,
+            after,
+            start,
+            value,
+            end,
+        });
+        let next = json_space(text, end)?;
+        if !text.get(next..)?.starts_with(',') {
+            return Some(children);
+        }
+        after = next + 1;
+    }
+}
+/// Where the value of `key` begins in the object at `object`; `None` when absent or repeated.
+fn json_member(text: &str, object: usize, key: &str) -> Option<usize> {
+    let mut members = json_children(text, object)?
+        .into_iter()
+        .filter(|child| child.key.as_deref() == Some(key));
+    match (members.next(), members.next()) {
+        (Some(member), None) => Some(member.value),
+        _ => None,
+    }
+}
+/// `text` with `item` added at the end of the object or array at `open`, spaced like the child
+/// before it.
+fn json_append(text: &str, open: usize, item: &str) -> Option<String> {
+    let children = json_children(text, open)?;
+    let (at, lead) = match children.last() {
+        Some(last) => (
+            last.end,
+            format!(",{}", text.get(last.after..last.start)?),
+        ),
+        None => (open + 1, String::new()),
+    };
+    Some(format!("{}{lead}{item}{}", text.get(..at)?, text.get(at..)?))
+}
+/// The first offset at or after `at` that is not JSON whitespace.
+fn json_space(text: &str, at: usize) -> Option<usize> {
+    let rest = text.get(at..)?;
+    Some(at + rest.len() - rest.trim_start_matches([' ', '\t', '\n', '\r']).len())
+}
+/// The offset just past the JSON value that begins at `at`.
+fn json_end(text: &str, at: usize) -> Option<usize> {
+    let mut values = serde_json::Deserializer::from_str(text.get(at..)?).into_iter::<Value>();
+    values.next()?.ok()?;
+    Some(at + values.byte_offset())
+}
 fn local(action: &str, path: Option<&str>) -> Result<Value, String> {
     local_at(action, path, &crate::gateway::caller_cwd())
 }
@@ -385,7 +677,7 @@ fn emit_context(root: &Path, workspace: &Value, host: &str, event: &str) {
     let context = context_block(root, workspace);
     if event == "SessionStart" {
         println!("{context}");
-    } else if host == "claude" || host == "codex" {
+    } else if ["claude", "codex", "fx"].contains(&host) {
         println!(
             "{}",
             json!({"hookSpecificOutput":{"hookEventName":event,"additionalContext":context}})
@@ -439,8 +731,8 @@ fn bundle_root() -> PathBuf {
 }
 /// The session-start answer of every host: the block for the located workspace, or the one-line
 /// unavailable block. `declared` is the directory each request declares as its own `cwd`: the
-/// hook's for Claude and Codex, which run hooks in the session's directory, and the payload's for
-/// agy, which runs them in the plugin directory.
+/// hook's for Claude, Codex and fx, which run hooks in the session's directory, and the payload's
+/// for agy, which runs them in the plugin directory.
 fn start_context(root: &Path, host: &str, cwd: &str, declared: &str) -> String {
     let located = local_at("workspace.locate", Some(cwd), declared)
         .or_else(|_| local_at("workspace.current", None, declared));
@@ -499,7 +791,7 @@ fn agy_hook() -> Option<String> {
     if !(event == "SessionStart" || (event == "PreInvocation" && first_call)) {
         return None;
     }
-    if !descends_from_run() {
+    if !descends_from_run("agy") {
         return None;
     }
     // agy runs hooks in the plugin directory, so this process's own directory says nothing about
@@ -518,14 +810,18 @@ fn agy_hook() -> Option<String> {
         prompt_context(&root, "agy", &cwd)
     }
 }
-/// agy's stub plugin is global, so any agy on the device — one started outside Coflux, or a
-/// nested one in the same terminal that inherited this run's variables — runs the hook with the
-/// same environment. Only a hook descending from the agy this run's launcher exec'd into (the
-/// `pid` it recorded) may speak or touch the run's status; anything unreadable counts as no.
-fn descends_from_run() -> bool {
+/// The hooks of agy and fx are global, so any agy or fx on the device — one started outside Coflux,
+/// or a nested one in the same terminal that inherited this run's variables, or those of a managed
+/// Claude or Codex around it — runs the hook with the same environment. Only a hook of the host this
+/// run launched may speak or touch the run's status: the status file names that host, and the hook
+/// descends from the process its launcher exec'd into (the `pid` it recorded). For fx that process
+/// must be the direct parent: fx starts its hooks itself, while an `fx ask` run by the managed fx's
+/// own shell is a descendant too. Anything unreadable counts as no.
+fn descends_from_run(host: &str) -> bool {
     let Some(run) = status_file()
         .and_then(|path| fs::read(path).ok())
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .filter(|status| status["agent"] == host)
         .and_then(|status| status["pid"].as_u64())
         .and_then(|pid| u32::try_from(pid).ok())
         .filter(|pid| *pid > 1)
@@ -533,6 +829,9 @@ fn descends_from_run() -> bool {
         return false;
     };
     let mut current = std::process::id();
+    if host == "fx" {
+        return parent_pid(current) == Some(run);
+    }
     for _ in 0..AGY_ANCESTRY_DEPTH {
         match parent_pid(current) {
             Some(parent) if parent == run => return true,
@@ -584,12 +883,22 @@ fn hook(host: &str) {
     let root = bundle_root();
     let event = event.as_str();
     // On PreToolUse the guard's deny decision is the only stdout (see `worktree_guard`).
-    if host == "claude" {
+    if host == "claude" || (host == "fx" && event == "PreToolUse") {
         if let Some(decision) = worktree_guard::deny_decision(&payload) {
             println!("{decision}");
         }
     }
-    if host == "codex" && workspace::hook(&root, &payload) {
+    // fx runs PreToolUse before every shell call, so the guard is all it may cost, whoever asks.
+    // The other events count only from the fx this run launched, and not from its subagents, which
+    // carry an `agent_id`.
+    if host == "fx"
+        && (!["SessionStart", "UserPromptSubmit", "SessionEnd"].contains(&event)
+            || !string(&payload, "agent_id").is_empty()
+            || !descends_from_run("fx"))
+    {
+        return;
+    }
+    if ["codex", "fx"].contains(&host) && workspace::hook(&root, &payload, host) {
         // Explicit selections are independent of the host's original cwd.
     } else if event == "SessionStart" {
         // Both the full and the unavailable block go out raw on `SessionStart`.
@@ -633,16 +942,31 @@ fn hook(host: &str) {
     }
 }
 fn launch(host: &str, args: &[String]) -> Result<(), String> {
-    if !["claude", "codex", "agy"].contains(&host) {
-        return Err("Expected claude, codex or agy".into());
+    if !["claude", "codex", "agy", "fx"].contains(&host) {
+        return Err("Expected claude, codex, agy or fx".into());
     }
     let mut command = Command::new(host);
-    if !env("COFLUX_SESSION_ID").is_empty() && env("COFLUX_AGENT_INTEGRATION") != "off" {
-        // agy's stub plugin comes before the run exists: a stub that cannot be written leaves no
-        // `unconfirmed` run behind, exactly like a bundle that cannot be prepared.
+    let integrate =
+        !env("COFLUX_SESSION_ID").is_empty() && env("COFLUX_AGENT_INTEGRATION") != "off";
+    let profile = (host == "fx").then(fx_profile).flatten();
+    if integrate && host == "fx" && profile.is_none() {
+        // Not the agent (see `fx_profile`): nothing is said, prepared or recorded, and the run of a
+        // managed agent around it is not passed on.
+        command
+            .env_remove("COFLUX_AGENT_RUN")
+            .env_remove("COFLUX_AGENT_BUNDLE");
+    } else if integrate {
+        // agy's stub plugin and fx's hooks come before the run exists: one that cannot be written
+        // leaves no `unconfirmed` run behind, exactly like a bundle that cannot be prepared.
+        let mut hooks_written = None;
         let prepared = prepare().and_then(|root| {
             if host == "agy" {
                 ensure_agy_plugin()?;
+            }
+            if let Some(profile) = &profile {
+                if ensure_fx_hooks(profile)? {
+                    hooks_written = Some(profile.join("hooks.json"));
+                }
             }
             Ok(root)
         });
@@ -664,20 +988,28 @@ fn launch(host: &str, args: &[String]) -> Result<(), String> {
                     "PATH",
                     std::env::join_paths(paths).map_err(|e| e.to_string())?,
                 );
-                // agy takes no arguments: its hooks come from the stub plugin.
+                // agy and fx take no arguments: their hooks come from the stub plugin and from the
+                // profile's `hooks.json`.
                 if host == "claude" {
                     command.arg("--plugin-dir").arg(&root);
                 } else if host == "codex" {
                     command.args(codex_args(&root));
                 }
-                eprintln!(
-                    "Coflux: integration loaded; waiting for the session hook.{}",
-                    if host == "codex" {
-                        " Review hooks in Codex when prompted; use /hooks if integration is not ready."
-                    } else {
-                        ""
-                    }
-                );
+                if let Some(path) = &hooks_written {
+                    eprintln!(
+                        "Coflux: added its hooks to {}. Run /trust once in fx to approve them; your other fx hooks wait for the same approval.",
+                        path.display()
+                    );
+                } else {
+                    eprintln!(
+                        "Coflux: integration loaded; waiting for the session hook.{}",
+                        match host {
+                            "codex" => " Review hooks in Codex when prompted; use /hooks if integration is not ready.",
+                            "fx" => " Run /trust in fx if integration is not ready.",
+                            _ => "",
+                        }
+                    );
+                }
                 if host == "codex" && codex::interactive(args) {
                     let status = codex::launch(&command, &root, args)?;
                     record("ended", host);
@@ -699,7 +1031,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Some("run") => {
-            let host = args.get(1).ok_or("Expected claude, codex or agy")?;
+            let host = args.get(1).ok_or("Expected claude, codex, agy or fx")?;
             let mut rest = &args[2..];
             if rest.first().is_some_and(|a| a == "--") {
                 rest = &rest[1..];
@@ -709,7 +1041,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some("hook") => {
             if let Some(host) = args
                 .get(1)
-                .filter(|h| ["claude", "codex", "agy"].contains(&h.as_str()))
+                .filter(|h| ["claude", "codex", "agy", "fx"].contains(&h.as_str()))
             {
                 hook(host);
             }
@@ -737,7 +1069,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         _ => {
-            println!("coflux agent run <claude|codex|agy> -- [agent arguments]\ncoflux agent prepare\ncoflux agent status\nSet COFLUX_AGENT_INTEGRATION=off to bypass automatic integration.");
+            println!("coflux agent run <claude|codex|agy|fx> -- [agent arguments]\ncoflux agent prepare\ncoflux agent status\nSet COFLUX_AGENT_INTEGRATION=off to bypass automatic integration.");
             Ok(())
         }
     }
@@ -819,6 +1151,120 @@ mod tests {
             agy_output(Some("<coflux-session>\nx\n</coflux-session>".into())),
             json!({"injectSteps":[{"systemMessage":{"systemMessage":"<coflux-session>\nx\n</coflux-session>"}}]})
         );
+    }
+
+    fn merged(text: &str) -> String {
+        merge_fx_hooks(Some(text))
+            .expect("the file can be edited")
+            .expect("the file needs an edit")
+    }
+
+    fn ids(file: &Value, event: &str) -> Vec<String> {
+        file["hooks"][event]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| string(&entry["hooks"][0], "id"))
+            .collect()
+    }
+
+    /// fx approves these by hash: a change here stops every fx hook of every user.
+    #[test]
+    fn an_absent_fx_hooks_file_gets_exactly_the_four_frozen_entries() {
+        let command = r#"if [ -n "$COFLUX_AGENT_BUNDLE" ] && [ -x "$COFLUX_AGENT_BUNDLE/coflux" ]; then exec "$COFLUX_AGENT_BUNDLE/coflux" agent hook fx; fi"#;
+        let text = merge_fx_hooks(None).unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            json!({"hooks":{
+                "SessionStart":[{"hooks":[{"id":"coflux-session-start","type":"command","command":command,"timeout":8}]}],
+                "UserPromptSubmit":[{"hooks":[{"id":"coflux-prompt","type":"command","command":command,"timeout":8}]}],
+                "PreToolUse":[{"matcher":"shell","hooks":[{"id":"coflux-worktree-guard","type":"command","command":command,"timeout":8}]}],
+                "SessionEnd":[{"hooks":[{"id":"coflux-session-end","type":"command","command":command,"timeout":3}]}],
+            }})
+        );
+        assert_eq!(merge_fx_hooks(Some(&text)), Ok(None));
+    }
+
+    #[test]
+    fn the_users_fx_hooks_and_unknown_keys_keep_their_bytes_and_order() {
+        let text = r#"{
+  "version": 1,
+  "hooks": {
+    "Stop": [
+      {"hooks": [{"type": "command", "command": "say \"}],\" done", "id": "z"}]}
+    ],
+    "SessionStart": [
+      { "hooks": [ { "type": "command", "command": "first" } ] },
+      { "hooks": [ { "type": "command", "command": "second" } ] }
+    ],
+    "SessionEnd": []
+  },
+  "another": {"b": 1.50, "a": [true, null]}
+}
+"#;
+        let result = merged(text);
+        // Taking the additions out again gives back the original, byte for byte.
+        let [start, prompt, guard, end] = &FX_HOOKS;
+        let mut without = result.clone();
+        for added in [
+            format!(",\n      {}", start.text()),
+            format!(",\n    {}", prompt.member()),
+            format!(",\n    {}", guard.member()),
+            end.text(),
+        ] {
+            assert_eq!(without.matches(&added).count(), 1, "{added}\n{result}");
+            without = without.replacen(&added, "", 1);
+        }
+        assert_eq!(without, text);
+        assert_eq!(merge_fx_hooks(Some(&result)), Ok(None));
+    }
+
+    #[test]
+    fn an_fx_hooks_file_without_hooks_gains_them_after_its_other_keys() {
+        for text in ["{}", "{\n}\n", "{\"z\":1,\"a\":{}}", "{\"hooks\": {}}"] {
+            let result = merged(text);
+            let file: Value = serde_json::from_str(&result).unwrap();
+            for hook in &FX_HOOKS {
+                assert_eq!(ids(&file, hook.event), [hook.id], "{result}");
+            }
+            assert_eq!(merge_fx_hooks(Some(&result)), Ok(None), "{result}");
+        }
+        assert!(merged("{\"z\":1,\"a\":{}}").starts_with("{\"z\":1,\"a\":{},\"hooks\": {"));
+    }
+
+    #[test]
+    fn a_changed_fx_entry_is_replaced_where_it_stands() {
+        let text = r#"{"hooks":{"UserPromptSubmit":[
+            {"hooks":[{"id":"before","type":"command","command":"a"}]},
+            {"matcher":"x","hooks":[{"id":"coflux-prompt","type":"command","command":"old","timeout":1}]},
+            {"hooks":[{"id":"after","type":"command","command":"b"}]}
+        ]}}"#;
+        let result = merged(text);
+        let file: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(ids(&file, "UserPromptSubmit"), ["before", "coflux-prompt", "after"]);
+        assert_eq!(file["hooks"]["UserPromptSubmit"][1], FX_HOOKS[1].value());
+        assert_eq!(result.matches("coflux-prompt").count(), 1, "{result}");
+        assert_eq!(merge_fx_hooks(Some(&result)), Ok(None));
+    }
+
+    #[test]
+    fn an_fx_hooks_file_that_is_not_understood_is_refused() {
+        for text in [
+            "",
+            "{",
+            "// mine\n{}",
+            "[]",
+            r#"{"hooks":[]}"#,
+            r#"{"hooks":null}"#,
+            r#"{"hooks":{"Stop":{}}}"#,
+            r#"{"hooks":{},"hooks":{}}"#,
+            // Replacing or adding here would delete, move or double someone's hook.
+            r#"{"hooks":{"SessionEnd":[{"hooks":[{"id":"coflux-session-end"},{"id":"mine"}]}]}}"#,
+            r#"{"hooks":{"Stop":[{"hooks":[{"id":"coflux-session-end"}]}]}}"#,
+            r#"{"hooks":{"SessionEnd":[{"hooks":[{"id":"coflux-session-end"}]},{"hooks":[{"id":"coflux-session-end"}]}]}}"#,
+        ] {
+            assert!(merge_fx_hooks(Some(text)).is_err(), "{text}");
+        }
     }
 
     /// Every block carries the secret reminder and the absolute path of the `coflux-secret`

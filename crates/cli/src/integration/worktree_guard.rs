@@ -3,10 +3,10 @@
 //!
 //! Removing or moving, with git directly, a worktree that coflux registered as a workspace leaves
 //! that workspace's record behind in the user's sidebar: nothing deletes it afterwards. So inside a
-//! Coflux terminal a Bash tool call whose command would do that is denied, and the reason names the
-//! coflux command that does it properly. Everything else passes: a worktree coflux has no record of,
-//! a command this module cannot read with certainty, a daemon that is down or slow. The guard has an
-//! opinion only when it is sure.
+//! Coflux terminal a shell tool call (Claude Code's `Bash`, fx's `shell`) whose command would do that
+//! is denied, and the reason names the coflux command that does it properly. Everything else passes:
+//! a worktree coflux has no record of, a command this module cannot read with certainty, a daemon
+//! that is down or slow. The guard has an opinion only when it is sure.
 //!
 //! Three steps, each of which can only end in "no opinion":
 //! 1. a small shell lexer finds `git … worktree remove|move <target>` in the command text and the
@@ -40,26 +40,26 @@ const DAEMON_CALL: Duration = Duration::from_millis(1800);
 const MIN_LEFT: Duration = Duration::from_millis(100);
 
 /// The deny decision for one hook payload, or `None` for no opinion. The caller has already
-/// checked that the host is Claude Code.
+/// checked that the host is Claude Code or fx.
 pub(crate) fn deny_decision(payload: &Value) -> Option<String> {
     if env("COFLUX_SESSION_ID").is_empty() {
         return None;
     }
+    let tool = str_field(payload, "tool_name")?;
     if str_field(payload, "hook_event_name") != Some("PreToolUse")
-        || str_field(payload, "tool_name") != Some("Bash")
+        || !["Bash", "shell"].contains(&tool)
     {
         return None;
     }
-    let command = payload
-        .get("tool_input")
-        .and_then(|input| input.get("command"))
-        .and_then(Value::as_str)?;
+    let input = payload.get("tool_input")?;
+    let command = str_field(input, "command")?;
+    let mut cwd = PathBuf::from(str_field(payload, "cwd").unwrap_or_default());
+    // An fx call may name its own directory; `join` keeps an absolute one as it is.
+    if let Some(own) = str_field(input, "cwd").filter(|dir| tool == "shell" && !dir.is_empty()) {
+        cwd.push(own);
+    }
     let home = std::env::var("HOME").ok();
-    let found = candidates(
-        command,
-        str_field(payload, "cwd").unwrap_or_default(),
-        home.as_deref(),
-    );
+    let found = candidates(command, &cwd.to_string_lossy(), home.as_deref());
     if found.is_empty() {
         return None;
     }
@@ -1037,6 +1037,7 @@ mod tests {
             payload("PreToolUse", "Read", json!("git worktree remove a")),
             payload("PreToolUse", "Bash", json!("git status")),
             payload("PreToolUse", "Bash", json!(3)),
+            payload("PreToolUse", "shell", Value::Null),
             json!([1, 2]),
         ];
         for payload in quiet {
