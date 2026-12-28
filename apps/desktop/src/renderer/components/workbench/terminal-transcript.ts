@@ -34,7 +34,7 @@ export const TRANSCRIPT_TAIL_BYTES = 512 * 1024;
 /** The one line our locator scripts print before the tail, so the head loss is not guesswork. */
 export const HEADER_PREFIX = "coflux-transcript";
 
-/** Exit codes shared by both locator scripts. 0 = found, everything else is a distinct state. */
+/** Exit codes shared by the locator scripts. 0 = found, everything else is a distinct state. */
 export const EXIT_NOT_FOUND = 3;
 export const EXIT_READ_FAILED = 4;
 
@@ -87,12 +87,56 @@ printf '${HEADER_PREFIX} %s ${TRANSCRIPT_TAIL_BYTES}\\n' "$size"
 tail -c ${TRANSCRIPT_TAIL_BYTES} "$newest" || exit ${EXIT_READ_FAILED}
 `;
 
+/** How much of an fx log is searched for conversation; see [[FX_LOCATOR_SCRIPT]]. */
+const FX_RAW_TAIL_BYTES = 8 * 1024 * 1024;
+
+/**
+ * fx keeps one log per session at a fixed path, `<profile>/sessions/v2/<session-id>/log.jsonl`, so
+ * there is nothing to search for.
+ *
+ * Most of that log is bookkeeping, so a plain tail of the printed size would hold little of the
+ * conversation. The script searches a larger raw tail instead, and prints the end of the lines that
+ * name a record type [[parseFx]] reads. The match is a prefilter only: a line can name a type and be
+ * something else, and the parser decides. `LC_ALL=C` and `-a` make grep treat the text as bytes, so
+ * a character cut in half by the raw tail does not make it take the log for a binary file.
+ *
+ * The header's two numbers are the pair that decides `truncated`: the file against the raw tail
+ * when the file is the larger, otherwise the kept lines against the printed limit.
+ */
+const FX_LOCATOR_SCRIPT = `set -u
+id="$1"
+dir=\${FX_HOME:-}
+if [ -z "$dir" ]; then
+  if [ -z "\${HOME:-}" ]; then echo "HOME is not set" >&2; exit ${EXIT_READ_FAILED}; fi
+  dir=$HOME/.fx
+fi
+file=$dir/sessions/v2/$id/log.jsonl
+if [ ! -f "$file" ]; then exit ${EXIT_NOT_FOUND}; fi
+conversation() {
+  tail -c ${FX_RAW_TAIL_BYTES} "$file" | LC_ALL=C grep -a -F -e '"type":"user"' -e '"type":"steering"' -e '"type":"author"' -e '"type":"child_report"' -e '"type":"assistant"' -e '"type":"tool_call"' -e '"type":"superseded"'
+}
+size=$(wc -c < "$file") || exit ${EXIT_READ_FAILED}
+window=${FX_RAW_TAIL_BYTES}
+if [ "$(( $size ))" -le "$window" ]; then
+  size=$(conversation | wc -c) || exit ${EXIT_READ_FAILED}
+  window=${TRANSCRIPT_TAIL_BYTES}
+fi
+printf '${HEADER_PREFIX} %s %s\\n' "$size" "$window"
+conversation | tail -c ${TRANSCRIPT_TAIL_BYTES} || exit ${EXIT_READ_FAILED}
+`;
+
 /** Agents whose transcript we know how to find and read. */
-export type TranscriptAgent = "claude" | "codex";
+export type TranscriptAgent = "claude" | "codex" | "fx";
+
+const LOCATOR_SCRIPTS: Readonly<Record<TranscriptAgent, string>> = {
+  claude: CLAUDE_LOCATOR_SCRIPT,
+  codex: CODEX_LOCATOR_SCRIPT,
+  fx: FX_LOCATOR_SCRIPT,
+};
 
 export function transcriptAgentOf(agent: string): TranscriptAgent | null {
   const name = agent.trim().toLowerCase();
-  return name === "claude" || name === "codex" ? name : null;
+  return name === "claude" || name === "codex" || name === "fx" ? name : null;
 }
 
 /**
@@ -115,8 +159,7 @@ export function isUsableAgentSessionId(value: string | undefined | null): value 
  * conventional `sh` placeholder so that `$1` is the id.
  */
 export function transcriptCommand(agent: TranscriptAgent, agentSessionId: string): { command: string; args: string[] } {
-  const script = agent === "claude" ? CLAUDE_LOCATOR_SCRIPT : CODEX_LOCATOR_SCRIPT;
-  return { command: "sh", args: ["-c", script, "sh", agentSessionId] };
+  return { command: "sh", args: ["-c", LOCATOR_SCRIPTS[agent], "sh", agentSessionId] };
 }
 
 export type TranscriptEntry =
@@ -129,7 +172,8 @@ export type TranscriptEntry =
 
 export type TranscriptDocument = {
   entries: TranscriptEntry[];
-  /** True when the file was longer than the tail window, i.e. the page starts mid-conversation. */
+  /** True when the file was longer than the tail window, i.e. the page starts mid-conversation. For
+   *  fx, see [[FX_LOCATOR_SCRIPT]]. */
   truncated: boolean;
 };
 
@@ -200,6 +244,7 @@ export function parseTranscriptOutput(agent: TranscriptAgent, stdout: string): T
  * no special case: an unparsable line is skipped like any other.
  */
 export function parseTranscript(agent: TranscriptAgent, text: string): TranscriptEntry[] {
+  if (agent === "fx") return parseFx(text);
   const entries: TranscriptEntry[] = [];
   for (const line of text.split("\n")) {
     const trimmed = line.trim();
@@ -294,6 +339,65 @@ function collectCodex(record: Record<string, unknown>, entries: TranscriptEntry[
       pushProse(entries, text);
     }
   }
+}
+
+/* ------------------------------------------------------------------ *
+ * fx
+ * ------------------------------------------------------------------ */
+
+/**
+ * Unlike the other two, an fx record can take back an earlier one, so this reads the log as a
+ * sequence: a message is disowned by the record right after it, and an abandoned turn is dropped
+ * whole. Everything not named here is bookkeeping or repeats a record that is (`assistant_running`
+ * the `assistant` that follows it, `input_accepted` the prompt).
+ */
+function parseFx(text: string): TranscriptEntry[] {
+  let collected: { turn: number; entry: TranscriptEntry }[] = [];
+  // Whether the record before the current one gave the last collected entry, a prompt. Every line
+  // clears it, unreadable ones too: only the very next record can say who wrote a message.
+  let afterPrompt = false;
+  for (const line of text.split("\n")) {
+    if (line.trim().length === 0) continue;
+    const disownable = afterPrompt;
+    afterPrompt = false;
+    const record = tryParseJson(line);
+    if (!isRecord(record) || record.kind !== "item") continue;
+    const turn = record.turn;
+    const data = record.data;
+    if (typeof turn !== "number" || !isRecord(data)) continue;
+
+    const found: TranscriptEntry[] = [];
+    switch (record.type) {
+      // `steering` is what the person types while the agent works.
+      case "user":
+      case "steering":
+        if (typeof data.text === "string") pushPrompt(found, data.text);
+        afterPrompt = found.length > 0;
+        break;
+      // A parent agent wrote the message before this record, not the person.
+      case "author":
+        if (disownable && data.by !== "user") collected.pop();
+        break;
+      // A subagent's report arrived as the message before this record.
+      case "child_report":
+        if (disownable) collected.pop();
+        break;
+      case "assistant":
+        if (typeof data.text === "string") pushProse(found, data.text);
+        break;
+      case "tool_call":
+        found.push({ kind: "tool", label: toolLabel(data.tool_name, data.arguments_json) });
+        break;
+      // A later turn repeats the whole of this one.
+      case "superseded":
+        collected = collected.filter((item) => item.turn !== turn);
+        break;
+      default:
+        break;
+    }
+    for (const entry of found) collected.push({ turn, entry });
+  }
+  return collected.map((item) => item.entry);
 }
 
 /* ------------------------------------------------------------------ *
