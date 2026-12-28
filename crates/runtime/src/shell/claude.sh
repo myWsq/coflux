@@ -1,4 +1,4 @@
-# Wrap the agent hosts claude, codex and agy. Resolve the device CLI on every invocation,
+# Wrap the agent hosts claude, codex, agy and fx. Resolve the device CLI on every invocation,
 # including in shells opened before an update. The native launcher execs the host and pins its
 # assets. Keep the original Claude directory
 # fallback for installations without the native CLI.
@@ -48,6 +48,13 @@ __coflux_agent_function agy '
     "$COFLUX_HOME/bin/coflux" agent run agy -- "$@"
   else
     command agy "$@"
+  fi'
+
+__coflux_agent_function fx '
+  if [ -n "$COFLUX_HOME" ] && [ -x "$COFLUX_HOME/bin/coflux" ]; then
+    "$COFLUX_HOME/bin/coflux" agent run fx -- "$@"
+  else
+    command fx "$@"
   fi'
 
 unset -f __coflux_agent_function

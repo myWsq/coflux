@@ -1,4 +1,4 @@
-# Device integration is resolved at invocation time. For each of claude, codex and agy: with no
+# Device integration is resolved at invocation time. For each of claude, codex, agy and fx: with no
 # function of that name, define the Coflux wrapper; a self-referencing alias (`alias agy 'agy --x'`)
 # is replaced by the wrapper with the alias's arguments placed before the caller's; any other
 # user-defined function keeps precedence. The rule runs when this file loads (covering autoloaded
@@ -60,6 +60,7 @@ function __coflux_wrap_agents
     __coflux_wrap_agent claude Claude
     __coflux_wrap_agent codex Codex
     __coflux_wrap_agent agy agy
+    __coflux_wrap_agent fx fx
 end
 
 __coflux_wrap_agents
