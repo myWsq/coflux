@@ -2,7 +2,8 @@
 
 Read this when your cwd leaves the workspace the terminal was opened in, before moving the task into
 another worktree (`coflux workspace enter`, Claude's `EnterWorktree`), or when a local command
-answers "not in this workspace or does not exist" or "predates the daemon upgrade".
+answers "终端不在本工作区或不存在" (the terminal is not in this workspace or does not exist) or
+"本终端早于 daemon 升级" (it predates the daemon upgrade).
 
 ## Contents
 
@@ -25,7 +26,7 @@ effective workspace, but does not move the terminal or change later tools' defau
 - `coflux terminal new` opens the terminal **in B**, under B in the user's sidebar, running in B's
   directory, counting against B's terminal cap;
 - `coflux terminal list` lists B's terminals, and A's terminals answer `read` / `wait` / `send`
-  with "not in this workspace or does not exist" (`cd` back to A to reach them again);
+  with "终端不在本工作区或不存在" (`cd` back to A to reach them again);
 - Account CLI calls need **B's** id as `workspaceId`;
 - the terminal itself stays under A, and `progress`, `notify` and `ports` still belong to it,
   whatever your cwd is; `COFLUX_TASK_ID` and `COFLUX_SESSION_ID` never change.
@@ -34,13 +35,13 @@ If your cwd is outside every coflux workspace (say `/tmp`), local commands fall 
 workspace.
 
 A terminal opened before the daemon was upgraded is the one case with no owning workspace at all:
-its local commands are refused with "predates the daemon upgrade" whatever your cwd is, because the
+its local commands are refused with "本终端早于 daemon 升级" whatever your cwd is, because the
 daemon never guesses ownership from a directory. Open a new terminal.
 
 `coflux workspace` (see the skill's "Ask where you are") always tells you both ids and whether they
-differ (`moved`). With the plugin installed you also get a `<coflux-session-moved>` block at the
-start of every prompt while the two differ — but that block only arrives with the **next** user
-prompt, so ask `coflux workspace` yourself right after a `cd`.
+differ (`moved`). When your cwd has moved into another workspace, the managed integration also gives
+you the `<coflux-session>` block again with that workspace's id — but that block only arrives with
+the **next** user prompt, so ask `coflux workspace` yourself right after a `cd`.
 
 ## Explicitly enter a workspace
 
@@ -89,7 +90,7 @@ lives. When Claude Code cleans up its own worktree on exit, that workspace's ter
 the project's main workspace and the record disappears by itself.
 
 So, after entering or leaving a worktree, owning **and** effective are both the new workspace: pass
-its id to account CLI commands and everything local already acts on it. The plugin drops the new id
+its id to account CLI commands and everything local already acts on it. A hook puts the new id
 next to the tool result, and `coflux workspace` always tells you. Two things stay behind on purpose:
 
 - `COFLUX_WORKSPACE_ID` (and the workspace id and handle in the `<coflux-session>` block from

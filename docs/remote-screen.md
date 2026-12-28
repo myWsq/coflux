@@ -45,16 +45,16 @@ coflux-runtime: crates/runtime/src/screen.rs                             per ses
 ```
 
 - **Contract**: `proto/coflux/v1/device.proto`, section "Remote screen" (envelope numbers 125–143) and
-  the worker ⟷ helper `ScreenHelperFrame`; `DaemonInfo.capabilities`. (`client.proto`
+  the runtime ⟷ helper `ScreenHelperFrame`; `DaemonInfo.capabilities`. (`client.proto`
   `DirectoryWorkspaceEnsure` was added for screen tabs; screens no longer use it.)
 - **Helper** (`native/screen`): built by `node scripts/build-screen-helper.mjs [out] [--test]` (SDK
   pinned away from a rejected 27.x CLT SDK; warnings in `native/screen` fail the build), staged and
   signed with the other runtime binaries (`DAEMON_BINARIES`), shipped **only** inside Coflux.app —
-  never in the daemon release tarballs or the worker hot-upgrade set. The desktop runtime passes
-  `COFLUX_SCREEN_HELPER` (absolute path) and `COFLUX_SCREEN_VERSION` to the supervisor, which passes
-  its environment to every worker, hot-upgraded ones included.
-- **Worker** (`crates/runtime/src/screen.rs`): keeps one connection to the helper, starting it
-  detached (own process group, not `kill_on_drop`) when nothing answers, so a worker restart or hot
+  never in the daemon release tarballs or the runtime hot-upgrade set. The desktop app passes
+  `COFLUX_SCREEN_HELPER` (absolute path) and `COFLUX_SCREEN_VERSION` to the launcher, which passes
+  its environment to every runtime, hot-upgraded ones included.
+- **Runtime** (`crates/runtime/src/screen.rs`): keeps one connection to the helper, starting it
+  detached (own process group, not `kill_on_drop`) when nothing answers, so a runtime restart or hot
   upgrade reattaches to the live session. Advertises `screen_v1` only after the versioned hello was
   acknowledged. Screen payloads are consumed right after the RPC scope gate; each lane holds the
   bridge through its channel entry, released by `Drop` on every removal path (`ScreenHelperChannelClosed`).
@@ -85,9 +85,9 @@ coflux-runtime: crates/runtime/src/screen.rs                             per ses
 - Video credit in bytes of `ScreenVideoFrame.data`, drop-at-source in the helper; the client starts
   with 2 MiB on a relayed path and 8 MiB direct, returns credit for every chunk received.
 - Chunks are at most 256 KiB and numbered (`chunk_index` / `chunk_count`): a gap discards the frame
-  and asks for a keyframe. The worker clamps a lane's credit to 64 chunks (a quarter of the transport
+  and asks for a keyframe. The runtime clamps a lane's credit to 64 chunks (a quarter of the transport
   helper's 256-record queue), so the credit bounds what a video lane queues; video is never dropped
-  in the worker (its credit would leak) — only cursor updates are, once a lane's sink holds the budget.
+  in the runtime (its credit would leak) — only cursor updates are, once a lane's sink holds the budget.
 - Bitrate adapts from the credit window and drops (`BitrateController`), starting lower on relay.
 
 ## Keyboard
@@ -99,7 +99,7 @@ physical `KeyboardEvent.code` and are mapped to macOS virtual key codes on the r
 ## Known limits and notes
 
 - The capability appears only once the device's runtime was started by Coflux Desktop with a
-  build that ships `coflux-screen` **and** restarted after installing it (the running supervisor's
+  build that ships `coflux-screen` **and** restarted after installing it (the running launcher's
   environment has no helper path before that). Headless `cofluxd` installs never offer it.
 - A session left open when the app quits keeps its virtual display and power assertions for the
   helper's 10-minute orphan grace.
@@ -108,10 +108,10 @@ physical `KeyboardEvent.code` and are mapped to macOS virtual key codes on the r
   after restart, lane reopen, resume) never do, and a taken-over screen stays detached until
   「重新接管」 — including after a restart, where 「打开屏幕」 only selects the restored screen.
 - A helper of another version answering the socket (left by a previous desktop build) is told to
-  retire (`ScreenHelperRetire`): it stops listening at once; if it holds a live session the worker
+  retire (`ScreenHelperRetire`): it stops listening at once; if it holds a live session the runtime
   keeps serving that session over the existing connection and the helper exits when it ends
-  (close or grace), after which the worker's reconnect starts the shipped binary; holding none, it
-  exits now. A helper the worker cannot serve through (protocol, refused hello) gets
+  (close or grace), after which the runtime's reconnect starts the shipped binary; holding none, it
+  exits now. A helper the runtime cannot serve through (protocol, refused hello) gets
   `tear_down`: it ends its session immediately (display removed, arrangement restored) and exits.
   Two helpers never hold virtual displays at the same time.
 - Cursor shapes come from `NSCursor.currentSystem`; when unreadable the helper falls back to

@@ -8,21 +8,23 @@ This directory is the plugin's **delivery directory**: self-contained and loadab
 
 ## How it gets loaded
 
-- **Inside a coflux terminal: automatically, nothing to install.** Coflux.app ships this directory verbatim in its
-  app bundle (`Contents/Resources/daemon/claude-plugin`) and hands that absolute path to the machine's daemon
-  through the child process variable `COFLUX_CLAUDE_PLUGIN_DIR`; the supervisor's shell integration turns it into
-  `claude --plugin-dir <dir>` for terminals coflux opens (desktop app, `coflux terminal new`, iOS, the center's
-  CLI). Loading is per session, not an installation: the hooks, the `coflux` and `coflux-secret` skills and account
+- **Inside a coflux terminal, normally: this directory is not used, and there is nothing to install.** The shell
+  integration starts `claude` through the native CLI (`$COFLUX_HOME/bin/coflux agent run claude`), which loads its
+  own bundle from `$COFLUX_HOME/agent-integrations/<sha256>` with the same skills and its own hooks.
+- **Fallback, for `claude` only: when `$COFLUX_HOME/bin/coflux` is missing or not executable.** Coflux.app ships
+  this directory verbatim in its app bundle (`Contents/Resources/daemon/claude-plugin`), copies it into the runtime
+  directory it starts the daemon from (`$COFLUX_HOME/desktop-runtimes/<id>/claude-plugin`) and hands that absolute
+  path to the daemon through the child process variable `COFLUX_CLAUDE_PLUGIN_DIR`; the runtime's shell integration
+  turns it into `claude --plugin-dir <dir>` for terminals coflux opens (desktop app, `coflux terminal new`, iOS, the
+  center's CLI). A daemon started by `cofluxd` does not set the variable.
+  Loading is per session, not an installation: the hooks, the `coflux` and `coflux-secret` skills and account
   CLI commands are all in effect and visible under `/hooks`, while `/plugin` does not list the plugin. The copy travels
   with the app, so it updates when Coflux.app updates; `~/.claude` is never written to and active sessions retain a stable plugin copy under the runtime directory. A session-loaded plugin fully shadows a marketplace-installed copy of the same name, so
-  users who already installed `coflux@plugins` need to do nothing and hooks never fire twice. If the variable is
+  users who still have the withdrawn `coflux@plugins` installed need to do nothing and hooks never fire twice. If the variable is
   unset or empty, or the directory it names is gone, `claude` starts exactly as it would without coflux — that is
   also the escape hatch.
-- **Everywhere else: from the marketplace.** For sessions outside coflux terminals — your own iTerm or VS Code
-  terminal, a machine without Coflux.app, Codex — install the plugin the usual way: the `myWsq/plugins`
-  marketplace collects the whole directory at a pinned commit SHA (maintained in `myWsq/plugins-builder`);
-  installers only need the marketplace. Codex installs the same plugin from the same marketplace and runs the same
-  `hooks/hooks.json`.
+- **Everywhere else: not at all.** The plugin is not published, so sessions outside coflux terminals (your own iTerm
+  or VS Code terminal) do not load it. Codex never does.
 
 ## Components
 
@@ -70,28 +72,26 @@ This directory is the plugin's **delivery directory**: self-contained and loadab
   carries a one-sentence reminder pointing at it.
 ## Runtime requirements
 
-- The [`cofluxd`](https://www.npmjs.com/package/cofluxd) CLI installed globally (`npm i -g cofluxd`) and
-  registered (`cofluxd up`). Without it the messenger hooks are silent no-ops and the local commands are
-  unavailable. Inside a coflux terminal this is already true: the machine's daemon put `coflux` on the session's
-  `PATH`, whether it was enrolled by Coflux.app or by npm.
+- A `coflux` command on the session's `PATH`. The plugin is loaded only when the native CLI in `$COFLUX_HOME/bin` is
+  missing, so it has to come from the npm package [`cofluxd`](https://www.npmjs.com/package/cofluxd)
+  (`npm i -g cofluxd`). Without it the messenger hooks are silent no-ops and the local commands are unavailable.
 - Account CLI access uses the desktop login or `coflux login`.
 - `COFLUX_*` variables appear in sessions only after the machine's daemon has been upgraded
   (`cofluxd update && cofluxd restart`).
-- Codex asks the user to trust each new hook entry once; until then that entry does not run.
 
 ## Privacy boundary
 
 The messenger hooks forward only the event name, the agent session id and the messenger pid; prompts, replies and
 notification bodies never leave the machine. The session block and
-the worktree hooks call only the local daemon on loopback, with no credentials (the daemon identifies the caller
+the worktree hooks call only the local daemon (over its Unix socket, or loopback when it has none), with no credentials (the daemon identifies the caller
 by its process tree); what they send is a directory path, and the daemon forwards the resolved worktree path and
 branch to the center so the workspace can appear in the user's own sidebar. Account CLI access is scoped to the current
 account, using the desktop login or the CLI session stored by Coflux.
 
 ## Migrating from manual hook configuration
 
-If you previously wired `coflux hook claude` by hand in `~/.claude/settings.json`, remove those `hooks` entries
-after installing this plugin; otherwise those events fire twice (harmless, just wasted work).
+If you previously wired `coflux hook claude` by hand in `~/.claude/settings.json`, remove those `hooks` entries:
+coflux terminals load the hooks themselves, so with them those events fire twice (harmless, just wasted work).
 
 ## Maintenance
 
@@ -99,6 +99,6 @@ after installing this plugin; otherwise those events fire twice (harmless, just 
   embedded in the `coflux` binary); `skills/` here mirrors that whole tree. Sync it with
   `node scripts/sync-claude-plugin.mjs`; CI runs it with `--check`, which fails on a missing, extra or differing
   file.
-- Any change in this directory bumps `version` in `.claude-plugin/plugin.json` (strict SemVer increase). Commit
-  and push, then update `origin.sha` in plugins-builder's `catalog/plugins/coflux.json` and release through its
-  flow.
+- A release needs no `version` bump in `.claude-plugin/plugin.json`: the release version is part of the id of the
+  runtime directory the desktop app copies the plugin into. Bump it (strict SemVer increase) only when a changed
+  hook or skill must reach a locally built app, whose release version is normally `dev`.

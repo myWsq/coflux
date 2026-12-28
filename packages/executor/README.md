@@ -6,8 +6,9 @@ agent delegates one well-scoped piece of work to.
 It is a package rather than a part of Coflux.app so that any machine with a JS runtime can host it.
 Two hosts start the very same code:
 
-- `cofluxd` (installed from npm) starts `@coflux/executor/host` with its own `node`, and the Rust
-  worker talks to it over inherited stdio carrying JSONL;
+- the Rust runtime of a daemon installed by `cofluxd` (from npm) starts `@coflux/executor/host` with
+  the `node` that `cofluxd` recorded in the service, and talks to it over inherited stdio carrying
+  JSONL;
 - Coflux.app imports this package in its Electron main process and forks `@coflux/executor/runner`
   per task through `utilityProcess` (a `utilityProcess` cannot fork another one, and the
   `runAsNode` fuse rules out `child_process.fork`, so the desktop's host logic runs in the main

@@ -5,8 +5,8 @@ description: Works inside a Coflux terminal and across the devices of the accoun
 
 # Working inside coflux
 
-coflux lets the user watch agents working on many machines from a browser or a phone and take over
-at any time. This skill gives you terminals the user can see and take over, a progress line and a
+coflux lets the user watch agents working on many machines from a desktop app or a phone and take
+over at any time. This skill gives you terminals the user can see and take over, a progress line and a
 call button on the workspace card, preview URLs, and a way to operate the other workspaces and
 devices under the account. **Use local commands in this workspace and account CLI commands across
 workspaces and devices.**
@@ -16,18 +16,19 @@ workspaces and devices.**
 | Local commands `coflux terminal/progress/notify/ports/canvas/executor/annotations` | none (the daemon identifies you by process tree) | **the workspace your cwd is in** | open, run, wait, read, send, close, report progress, call the user, preview URLs, showing the user an HTML page, the user's browser annotations and code comments, a bounded sub-task for the built-in executor: the default |
 | Account CLI | app login or `coflux login` | all devices and workspaces in the account | child workspaces, remote terminals, one-shot commands on another device; JSON output |
 
-You only ever talk to the local daemon. `run`/`wait`/`read`/`send`/`close`/`progress`/`executor`/
-`annotations`/`canvas` complete inside it and never touch the center. `new`/`list`/`ports`/`notify` and the
-account commands need the daemon connected to the center (terminals and notification history are
-persisted centrally, preview URLs are minted by the center; "letting the user see" is their whole
-point) and fail loudly rather than degrade silently when it is not.
+Local commands only ever talk to the local daemon. `run`/`wait`/`read`/`send`/`close`/`progress`/
+`executor`/`annotations`/`canvas` complete inside it and never touch the center. `new`/`list`/`ports`/
+`notify` and `coflux workspace enter` need the daemon connected to the center (terminals and
+notification history are persisted centrally, preview URLs are minted by the center; "letting the
+user see" is their whole point) and fail loudly rather than degrade silently when it is not. Account
+commands go to the center themselves, not through the daemon.
 
 ## Figure out where you are first
 
-With the coflux plugin installed, Claude Code and Codex receive a `<coflux-session>` block at
-session start (and again after context compaction); fx receives the same block at session start from
-the managed terminal integration (below). Your coordinates are in it; use them directly.
-Without that block (no plugin, hand-wired hooks, hook not trusted yet), read the environment:
+The managed terminal integration (below) gives Claude Code and Codex a `<coflux-session>` block at
+session start (and again after context compaction), and agy and fx the same block at session start.
+Your coordinates are in it; use them directly. Without that block (integration off or unavailable,
+hooks not approved yet, another agent), read the environment:
 
 ```sh
 env | grep '^COFLUX_'
@@ -74,8 +75,8 @@ handles (a daemon too old to send them leaves both keys out), and `moved` says w
 
 Read [references/workspaces.md](references/workspaces.md) when your cwd leaves the workspace the
 terminal was opened in, before moving the task into another worktree (`coflux workspace enter`,
-Claude's `EnterWorktree`), or when a local command answers "not in this workspace or does not
-exist" or "predates the daemon upgrade".
+Claude's `EnterWorktree`), or when a local command answers "终端不在本工作区或不存在" (the terminal is
+not in this workspace or does not exist) or "本终端早于 daemon 升级" (it predates the daemon upgrade).
 
 ## Entity handles: ids you can paste
 
@@ -195,8 +196,8 @@ column is the terminal's handle, which every other terminal command accepts as i
 it right now, and `last=<code>` is the exit code of the last command that finished. `read` returns
 the tail of the terminal's **full scrollback** (well beyond one screen, up to the daemon's history
 limit), ANSI stripped, with a `# running` / `# exited exit=<code>` header. A freshly opened terminal
-can read back empty for a moment while the shell starts. Once the shell has exited only the last
-screen the center cached remains.
+can read back empty for a moment while the shell starts. Once the shell has exited, `read` returns
+only the header; the last screen the center cached is still there with `--remote` (account access).
 
 ### Type into a terminal
 
@@ -222,8 +223,9 @@ command when `run` cannot (see "Errors"). Discipline:
 coflux terminal close <taskId>
 ```
 
-Ends the terminal (the shell and whatever runs in it) and reports `exited exit=<code>`; the same
-effect as the account CLI's `stop`. Close the terminals you opened for a one-off step once you have
+Ends the terminal (the shell and whatever runs in it) and prints `Closed terminal <id> exit=<code>`,
+or says that the shell is still exiting; the same effect as the account CLI's `stop`. Close the
+terminals you opened for a one-off step once you have
 read what you needed; leave the ones the user is meant to keep (a dev server, a shell they are using).
 
 ### Report progress
@@ -313,27 +315,28 @@ kind, find the code, resolve with a note, and `watch` hands-free.
 ### Errors from local commands
 
 Errors go to stderr as `✗ Error: <what happened>` followed by an indented line saying what to do
-next; the sentences below come from the daemon and appear after `Error:`. Do what they say: "not
-inside a coflux terminal" = you are not in a coflux session; "terminal is not in this workspace or
-does not exist" = check the id with
+next; the sentences below come from the daemon, some of them in Chinese, and appear after `Error:`.
+Do what they say: "不在 coflux 终端里" (not inside a coflux terminal) = you are not in a coflux session;
+"终端不在本工作区或不存在" (not in this workspace or does not exist) = check the id with
 `list`, and if you moved into another workspace that is exactly what a terminal of the other one
-looks like (`coflux workspace` to confirm, `cd` back to reach it); "predates the daemon upgrade" =
+looks like (`coflux workspace` to confirm, `cd` back to reach it); "本终端早于 daemon 升级" =
 that terminal was opened before the daemon upgrade, open a new one; "never signalled prompt
 readiness" = this terminal's shell is not zsh, bash or fish started through coflux's rc chain (or
 the integration was bypassed), so the command was **not** typed and `wait` cannot observe commands
 there: the terminal is open all the same, use `read` and `send` with it; "busy" = a command is
-still running in that terminal, `wait` for it or `read` first; "unknown action terminal.run" = this
+still running in that terminal, `wait` for it or `read` first; "未知 action terminal.run" = this
 machine's daemon is older than the CLI, tell the user to run `cofluxd update && cofluxd restart`
-(the terminal was opened as a plain shell, nothing was run); "daemon is not connected to the
-center" only appears on `new`/`list`/`ports`/`notify`, retry once it reconnects. A terminal handle
+(the terminal was opened as a plain shell, nothing was run); "daemon 未连上中心" (not connected to the
+center) only appears on `new`/`list`/`ports`/`notify` and `coflux workspace enter`, retry once it
+reconnects. A terminal handle
 that names the wrong kind, or whose prefix matches more than one terminal in this workspace, has
 its own sentence each — see "When a handle does not resolve" in `references/handles.md`; an unknown
-handle shares the "not in this workspace or does not exist" sentence above, on purpose.
+handle shares the "终端不在本工作区或不存在" sentence above, on purpose.
 
 ## Account CLI: across workspaces and devices
 
 Account commands return JSON; they use the desktop app's login (the bundled CLI never receives its
-token) or `coflux login --username <account> --password-stdin`. A workspace ID identifies its
+token) or `coflux login`, which signs in through the browser. A workspace ID identifies its
 device; `--remote` selects account access, including other workspaces on this machine, with the
 same semantics as the local commands (`stop` is `close`).
 
@@ -374,7 +377,7 @@ when to prefer it over a terminal.
 
 ## Managed terminal integration
 
-Coflux terminals load this capability for Claude Code, Codex and fx automatically. `coflux agent
+Coflux terminals load this capability for Claude Code, Codex, agy and fx automatically. `coflux agent
 status` shows this terminal's integration acknowledgements (an unconfirmed run has not successfully
 executed its context hook; it does not prove that approval is pending). Hooks need the user's
 approval in two hosts: Codex asks for native hook review when needed (`/hooks`), and fx waits until
@@ -382,6 +385,6 @@ the user runs `/trust` once. fx also needs its hooks switched on; when they are 
 reports the integration as unavailable and names the setting. Do not edit trust hashes or the user's
 global configuration. Each agent keeps its own immutable CLI and skill files; relaunching the agent
 selects the installed device version, including from an already-open supported shell.
-`COFLUX_AGENT_INTEGRATION=off claude` (or `codex`, `fx`) bypasses managed integration for one
-invocation; `coflux agent run <claude|codex|fx> -- ...` launches explicitly when a custom shell alias
+`COFLUX_AGENT_INTEGRATION=off claude` (or `codex`, `agy`, `fx`) bypasses managed integration for one
+invocation; `coflux agent run <claude|codex|agy|fx> -- ...` launches explicitly when a custom shell alias
 takes precedence over automatic integration.

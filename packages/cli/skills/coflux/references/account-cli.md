@@ -15,8 +15,10 @@ another machine.
 ## Login, output and the command list
 
 The bundled CLI can use the desktop app's login without receiving its token. For a standalone CLI,
-use `coflux login --username <account> --password-stdin`; the user supplies the password safely,
-never as a command argument. Account commands return JSON. A workspace ID identifies its device.
+use `coflux login`: the user signs in through the browser (over SSH, or in a Coflux terminal, they
+paste a code). An account with a password can also use `coflux login --username <account>
+--password-stdin`; the user supplies the password safely, never as a command argument.
+Account commands return JSON. A workspace ID identifies its device.
 
 ```sh
 coflux device list

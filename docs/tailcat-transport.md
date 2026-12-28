@@ -6,17 +6,14 @@ flag is required. The custom relay and WebRTC implementations have been retired.
 Local loopback remains available. Swift/iOS connects through the same client
 protocol, with the Go client compiled into the app instead of spawned.
 
-Control protocol version 2 rejects obsolete clients and workers; DeviceEnvelope
-version 1, local grants, and supervisor semantics are unchanged. This source
-migration does not assert that production has been deployed or that the earlier
-cold-attach latency gate passed. Historical evidence and remaining external
-acceptance belong to the implementation plan.
+Control protocol version 2 rejects obsolete clients and runtimes; DeviceEnvelope
+version 1 and local grants are unchanged.
 
 ## Ownership and dependency boundary
 
 `coflux-transport` embeds `github.com/tailscale/tailcat` at
 `v0.6.1-0.20260909154426-91dc4979bd4a`, using Go 1.27.1 and `CGO_ENABLED=0`.
-The worker owns one serving helper per authenticated control epoch. Electron main
+The runtime owns one serving helper per authenticated control epoch. Electron main
 owns its client helper, reusing a Tailcat client per demanded device (maximum 16).
 Neither terminal tabs nor idle sidebar entries create networking processes.
 
@@ -48,8 +45,9 @@ own `payloadLength:u32 || payload` record framing, and the channel handshake,
 including the single-use proof key, stays in Swift and never enters Go.
 
 The framework is local build output: `node scripts/build-ios-transport.mjs`
-produces it, it is gitignored, and CI never builds iOS. Bumping the Tailcat pin
-moves iOS too, so verify this cross-build by hand when that happens.
+produces it, it is gitignored, and push/PR CI never builds iOS; only the iOS
+release workflow does, on `ios-*` tags. Bumping the Tailcat pin moves iOS too,
+so verify this cross-build by hand when that happens.
 
 ## IPC version 1
 
@@ -78,7 +76,7 @@ concurrently. Unsolicited events have no `id`.
 | `serve` | `region` (embedded DERPRegion object) | `address` (secret, owner memory only) |
 | `allow` | `publicKey` | Adds a centrally admitted node to the serving allowlist |
 | `open` | `connection`, `stream`, `address` | Opens one reliable TCP stream |
-| `authorize` | `stream` | Worker confirms its application challenge succeeded |
+| `authorize` | `stream` | Runtime confirms its application challenge succeeded |
 | `close` | `stream` | Cancels a pending dial or closes an existing stream |
 | `drop` | `connection` | Closes that device's streams and its Tailcat client |
 | `probe` | `connection` | Measured `path` with mode, backendRegion, latencyMs |
@@ -88,18 +86,18 @@ concurrently. Unsolicited events have no `id`.
 Owner-created stream IDs are 1–2,147,483,647. Server-accepted streams have IDs
 2,147,483,648–4,294,967,294 and are announced by `accepted`. A `closed` event ends
 either kind of stream. Stream IDs cannot identify an account or grant authority.
-Accepted streams expire in five seconds unless the worker sends `authorize`.
+Accepted streams expire in five seconds unless the runtime sends `authorize`.
 The server starts with a nonempty self-key allowlist; an empty upstream allowlist
 would incorrectly allow every client. At most 256 distinct client keys may be
 added before the owner must rotate the serving epoch.
 
 ## Authorization boundary
 
-Go's allowlist and DERP admission protect network reachability only. The worker
+Go's allowlist and DERP admission protect network reachability only. The runtime
 must receive a short-lived, single-use channel grant over authenticated central
 control. The grant binds account, device, client identity, channel, generation,
 scopes and an independent random 32-byte proof key. On a new remote stream the
-worker issues a fresh random challenge and verifies HMAC-SHA256 possession of
+runtime issues a fresh random challenge and verifies HMAC-SHA256 possession of
 that proof key, atomically consuming the grant before admitting DeviceEnvelope.
 An address alone conveys no Coflux business authority. Remote streams never
 pass through the loopback gateway or acquire local offline grants.
@@ -110,14 +108,14 @@ connections to ports on the device's own loopback interface, which the desktop
 app's built-in browser uses so that `localhost` in a remote workspace reaches
 that workspace's device. This is not an escalation: `RPC` already allows `exec`
 of arbitrary commands on the device, which can reach the same ports. The tunnel
-is a Device protocol capability enforced by the worker's DeviceEnvelope gate,
+is a Device protocol capability enforced by the runtime's DeviceEnvelope gate,
 not a helper feature — the helper remains a byte pipe with no generic proxy. The
-client names only a port; the worker dials only `127.0.0.1` and `[::1]`, never a
+client names only a port; the runtime dials only `127.0.0.1` and `[::1]`, never a
 hostname or another address, so the tunnel cannot pivot into the device's
 network. Reaching a non-loopback address as seen from the device would be a new
 scope decision.
 
-Worker control loss clears unconsumed grants and closes pre-auth streams and active remote
+Runtime control loss clears unconsumed grants and closes pre-auth streams and active remote
 channels by retiring the serving helper. Client control loss retains only existing session lanes for the
 existing 15-second grace window; no new or elevated operations are permitted.
 Expiry is checked again at proof consumption, not only when installing a grant.
@@ -143,7 +141,7 @@ output pipe terminates the helper. Dials have a 15-second deadline and can be
 cancelled by stream ID. Owner pipe EOF, SIGTERM or SIGINT closes all streams and
 upstream clients/server; there are no IPC pathnames to leave behind. Owners apply
 bounded restart/backoff and reauthorize channels after process loss. Networking
-failure must not restart the PTY/session supervisor.
+failure must not restart ptyd or the launcher.
 
 Both server and client require an embedded private DERP region. Missing region
 data is rejected before upstream startup, preventing a public map fetch. TLS
@@ -159,11 +157,7 @@ endpoint; `relay` means it identified a DERP region. Absence of measurement is
 ## Validation
 
 `go -C transport/tailcat test ./internal/...` exercises framing, bounds, partial
-read/write ownership and helper lifetime without external services. The main
-agent runs network/process acceptance separately against temporary stock DERP
-fixtures and real Coflux channels. Passing helper tests alone does not promote
-the candidate or authorize retiring the legacy transport.
-
+read/write ownership and helper lifetime without external services.
 
 ## Region recovery and private DERP operations
 
@@ -171,17 +165,17 @@ Native networking starts automatically after authentication. The server requires
 of 1–8 private DERP region descriptors. Each must contain at least one reachable
 DERP node, matching `RegionID` values, and a valid TLS hostname or certificate
 pin. An initial unavailable region and a later region outage use the same
-worker-owned recovery loop: every 10 seconds in the healthy state, every second
+runtime-owned recovery loop: every 10 seconds in the healthy state, every second
 after a failure, with a three-second per-probe deadline and three consecutive
 failures before replacing the helper. The next centrally registered identity
 selects the next configured region. This bounds detection to approximately
 21 seconds; the complete recovery budget also includes helper restart and client
 reauthorization and must be measured with real fault injection.
 
-A native dial failure can request an immediate worker health probe through an
+A native dial failure can request an immediate runtime health probe through an
 owned, installed, unopened channel. Reports are limited to one per device per
 10 seconds. A single client's disconnected network cannot rotate a healthy
-worker. Health uses the stock HTTPS `/derp/probe` route and creates no DERP node
+runtime. Health uses the stock HTTPS `/derp/probe` route and creates no DERP node
 session. It honors IPv4/IPv6 hints, disabled address families, normal certificate
 names and upstream `sha256-raw:` pins. It checks endpoint reachability, not
 successful authenticated DERP forwarding. Real stop/refuse-connection tests are
@@ -192,7 +186,7 @@ server, bound to loopback and never mounted on the application's own port. Point
 stock `derper` at it and explicitly set `-verify-client-url-fail-open=false`;
 upstream's default is **true**. Admission accepts only registered serving keys or
 keys of centrally owned channel grants. A network admission check is never a
-replacement for worker challenge validation.
+replacement for the runtime's challenge validation.
 
 Set `COFLUX_DERP_ADMISSION_TOKEN` (32 characters or more) whenever DERP runs on
 another host. The listener then answers exactly one route, `POST /derp-verify`,
@@ -233,31 +227,29 @@ Desktop resources and CLI installs include the notices; end users do not need Go
 
 The release manifest's `transport` component has a separate
 `coflux-transport-release-v1` Ed25519 domain, binding the same release version
-and target as its worker plus its digest and size. Desktop includes the helper
+and target as its runtime plus its digest and size. Desktop includes the helper
 in content-addressed runtime identity, signing and notarization. A downloaded
-worker and companion occupy `workers/<version>/` together. The supervisor verifies
-both before activation, fsyncs the worker, companion and pair metadata inside a
+runtime and companion occupy `runtimes/<version>/` together. The running runtime
+verifies both, fsyncs the runtime, companion and pair metadata inside a
 private sibling staging directory, publishes the complete directory with one
-rename, and only then enters existing worker probation. Existing version
-directories are never extended or mutated. Recovery
+rename, and only then asks the launcher to switch, which starts probation.
+Existing version directories are never extended or mutated. The launcher
 rejects a pair with a missing, non-executable or digest-mismatched member.
 Rollback selects the previous immutable directory and its matching helper.
 
-This migration needs a one-time supervisor bootstrap. A new supervisor advertises
-`COFLUX_TRANSPORT_PAIR=1` to its worker, which exposes `transport_pair_v1` centrally.
+The launcher advertises `COFLUX_TRANSPORT_PAIR=1` to its runtime, which exposes
+`transport_pair_v1` centrally.
 The server refuses paired hot updates to devices without that capability. A
-released worker also rejects an older supervisor locally, protecting the case
-where an older server ignores newly added manifest metadata. Install the complete
-release with `cofluxd update`, then explicitly restart the daemon when existing
-terminals can be stopped. Subsequent worker/helper hot updates leave supervisor
-PTYs alive. No production installation or restart is part of implementing this
-candidate.
+released runtime also refuses to start without that launcher. A device still on a
+daemon older than the launcher needs one bootstrap: install the complete
+release with `cofluxd update`, then run `cofluxd restart`. Runtime/helper hot
+updates leave the PTYs in ptyd alive.
 
-Before a paired/released worker joins UDS or acknowledges resync, it must complete
+Before a paired/released runtime reports `ready` to the launcher, it must complete
 a local helper IPC handshake. Release builds require the helper's embedded
 release to match. A missing/incompatible helper therefore fails candidate startup
-and uses existing supervisor retry/rollback. An unexpected serving-helper exit
-during candidate probation also fails the worker, while intentional region
+and uses the launcher's retry/rollback. An unexpected serving-helper exit
+during candidate probation also fails the runtime, while intentional region
 rotation remains a networking restart. This health condition does not depend on
 DERP reachability or grant availability.
 
@@ -270,24 +262,18 @@ stock DERP tools automatically:
 pnpm -C tests test
 ```
 
-`tailcat-transport.test.mjs` owns temporary certificates, DERP, server, database,
-worker/helper processes and PTYs. It exercises real grant/proof admission,
-separate session/elevated scopes, prepared operations, terminal input/output and
-resize, file and exec operations, and revocation. `tailcat-upgrade.test.mjs`
-exercises signed pair activation, tampering, failed-helper rollback and PTY PID
-continuity. `tailcat-faults.test.mjs` exercises initial region unavailability,
-helper crashes, a running region outage, client control grace, worker control
-loss, and PTY continuity. It verifies central revocation and local stream
-cleanup separately; during server outage it also checks serving-helper exit
-and rejection of stale-channel requests. CI and the repository Docker test
-image enable these fixtures.
-Candidate promotion still requires the plan's real NAT/fault, packaged-app,
-signed-artifact, capacity and latency gates; green local tests do not waive them.
+`contract.test.mjs` runs file and exec operations over real native channels, from
+grant and proof admission through separate session/elevated lanes.
+`signed-upgrade.test.mjs` exercises signed runtime/helper pair activation and
+tampering. CI and the repository Docker test image enable these fixtures. Region
+outages, helper crashes and real NAT paths have no automated test; they are
+accepted by hand.
 
 ## Local build and test commands
 
-`pnpm build:daemon` builds the release supervisor, worker, native helper, and
-third-party notices together. `pnpm build` does the same after package builds.
+`pnpm build:daemon` builds the release launcher, runtime, ptyd, native helper,
+third-party notices, and screen helper together. `pnpm build` builds the packages,
+every release Rust binary, and the native helper with its notices.
 `pnpm build:transport` builds the host helper and notices in `target/release`;
 explicit cross-target builds use the command in the delivery section.
 `pnpm dev:daemon` and `pnpm -C tests test` prepare debug helpers and stock DERP
@@ -298,7 +284,7 @@ and it is not committed.
 
 The integration harness launches isolated stock DERP instances with temporary
 SAN certificates, ports, databases, and HOME directories. Native transport is
-always exercised, without a feature flag. `derp-admission.test.mjs` also drives
-real stock DERP with an independent Go client and verifies registered-key
-admission, unregistered rejection, verifier outage fail-closed behavior, and
-recovery. No production services are installed by these tests.
+always exercised, without a feature flag. `apps/server/src/derp-admission.test.ts`
+covers the admission listener alone: registered-key admission, unregistered,
+wrong-token and malformed-request rejection. No production services are
+installed by these tests.

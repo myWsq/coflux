@@ -3,9 +3,9 @@
 Coflux supplies agent integration with the native `coflux` CLI on macOS and Linux.
 The desktop installer updates `$COFLUX_HOME/bin/coflux` atomically even when the
 local daemon remains running. `cofluxd update` downloads and verifies the native CLI
-alongside supervisor and worker before replacing the installed files. Old releases
+alongside launcher and runtime before replacing the installed files. Old releases
 without a CLI artifact remain installable; they do not provide this integration.
-Worker-only hot upgrades do not replace the CLI or its integration.
+Runtime-only hot upgrades do not replace the CLI or its integration.
 
 ## Launch and update
 
@@ -50,8 +50,9 @@ PID liveness is diagnostic, not proof that a reused PID is the original agent.
 ## Adapters and readiness
 
 Claude uses a session plugin directory with discoverable skills (`coflux` and
-`coflux-secret`). Codex uses session configuration hooks and absolute pointers to
-the immutable skills. Both
+`coflux-secret`). Codex uses session configuration hooks; an interactive session gets
+the immutable skills registered through a private app-server, and any other (one started
+with a profile, `codex exec`) finds their absolute paths in the session block. Both
 execute the native CLI directly; no Node or Python interpreter is required on the
 device. Python is used only by developer acceptance probes.
 
@@ -207,9 +208,9 @@ and project. Run acknowledgements bind CLI commands to the conversation announce
 the native hook; until that hook has run, entry fails and names the approval it waits
 for (`/hooks` in Codex, `/trust` in fx). New conversations do not inherit selections,
 while every SessionStart of the same conversation (resume, and compaction in Codex)
-restores them even under a new launcher run or Coflux terminal. PostToolUse
-and UserPromptSubmit verify the selected workspace and inject changed context;
-they never migrate ownership based on command text or a transient tool workdir.
+restores them even under a new launcher run or Coflux terminal. UserPromptSubmit
+verifies the selected workspace and injects changed context;
+it never migrates ownership based on command text or a transient tool workdir.
 SessionStart revalidates and reattaches the selected path instead of reverting to
 the host's original cwd. A missing path or failed validation produces unavailable
 context and cannot silently fall back to that original directory.
@@ -226,7 +227,11 @@ has one implementation.
 
 ## Optional and bypassed use
 
-External terminals continue to use optional marketplace installation. Managed
+Terminals outside Coflux get no integration: no plugin is published for them. In a
+Coflux terminal without an executable `$COFLUX_HOME/bin/coflux`, the shell wrapper
+starts `claude` with the plugin directory shipped in Coflux.app
+(`COFLUX_CLAUDE_PLUGIN_DIR`, set only when the desktop app started the daemon), and
+every other agent without integration. Managed
 integration does not edit global agent settings, with two exceptions. For agy it
 maintains the stub plugin directory `~/.gemini/config/plugins/coflux/` and writes
 nothing else under `~/.gemini`. For fx it keeps its four entries in
@@ -247,7 +252,7 @@ shell functions as usual.
 ## Validation
 
 ```sh
-node --test tests/src/agent-integration.test.mjs tests/src/cli-release-trust.test.mjs tests/src/release-sign.test.mjs
+node --test tests/src/cli-release-trust.test.mjs tests/src/release-sign.test.mjs
 python3 tests/acceptance/agent-launch.py
 python3 tests/acceptance/agent-hosts.py
 python3 tests/acceptance/codex-workspace.py
@@ -259,8 +264,7 @@ temporary homes and a loopback fake provider: no real credentials, model request
 or global configuration changes. It verifies actual model-input context, native
 Codex review, unrelated user-hook coexistence and native session resume with changed
 workspace coordinates. Both native compaction flows refresh context, and a changed
-Codex delivery requires a new native review. The black-box CLI test separately
-exercises delayed acknowledgement recovery and worktree cleanup.
+Codex delivery requires a new native review.
 The workspace probe uses a local Responses fixture to make real Codex execute the
 entry command, checks the following model request for the selected-directory
 context, and resumes the native conversation in another synthetic terminal.

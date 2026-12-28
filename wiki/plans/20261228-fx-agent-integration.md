@@ -438,8 +438,8 @@ signing and hot upgrade; none of them is touched, so it is not required.
 - fx's `experimental.hooks` must be on; it is in the owner's profile.
 - The wrapper reaches terminals opened after the runtime update; in an open one,
   use `coflux agent run fx`.
-- The Claude plugin goes to 0.28.0: after the merge, update its commit SHA in
-  `myWsq/plugins-builder`.
+- The Claude plugin goes to 0.28.0. Nothing to update in `myWsq/plugins-builder`: the
+  plugin left that marketplace on 2026-09-12 and ships inside Coflux.app.
 - Roll back by reverting. The four entries can stay (they do nothing without a
   Coflux bundle); removing them needs one more `/trust`.
 - By hand after release: a real fx session in a Coflux terminal (block,
