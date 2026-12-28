@@ -44,7 +44,7 @@ const MINIMUM_TRUNCATED_TOKENS = 24;
 /** Cap for one tool-input value, in characters. */
 const MAX_TOOL_VALUE_CHARACTERS = 300;
 
-/** Exit codes shared by both scripts: 3 = not found, 4 = read failed or bad arguments. `$2` is the
+/** Exit codes shared by the scripts: 3 = not found, 4 = read failed or bad arguments. `$2` is the
  * raw tail size, `$3` the printed limit; both must be plain digits. Lines carrying tool results are
  * dropped before the limit is applied, so the printed body is conversation. */
 const CLAUDE_LOCATOR_SCRIPT = `set -u
@@ -91,6 +91,34 @@ printf 'coflux-transcript %s %s\\n' "$size" "$limit"
 tail -c "$raw" "$newest" | grep -v -F -e '"type":"function_call_output"' -e '"type":"custom_tool_call_output"' -e '"type":"event_msg"' | tail -c "$limit" || exit 4
 `;
 
+/** fx keeps one log per session at a fixed path. Most of it is bookkeeping, so only the lines naming
+ * a record type `parseFx` reads are kept; the parser decides what they are. grep reads bytes
+ * (`LC_ALL=C`, `-a`): the raw tail can cut a character in half, and the log must not pass for a
+ * binary file because of it. */
+const FX_LOCATOR_SCRIPT = `set -u
+id="$1"
+raw="$2"
+limit="$3"
+case "$raw" in ''|*[!0-9]*) echo "bad size" >&2; exit 4;; esac
+case "$limit" in ''|*[!0-9]*) echo "bad size" >&2; exit 4;; esac
+dir=\${FX_HOME:-}
+if [ -z "$dir" ]; then
+  if [ -z "\${HOME:-}" ]; then echo "HOME is not set" >&2; exit 4; fi
+  dir=$HOME/.fx
+fi
+file=$dir/sessions/v2/$id/log.jsonl
+if [ ! -f "$file" ]; then exit 3; fi
+size=$(wc -c < "$file") || exit 4
+printf 'coflux-transcript %s %s\\n' "$size" "$limit"
+tail -c "$raw" "$file" | LC_ALL=C grep -a -F -e '"type":"user"' -e '"type":"steering"' -e '"type":"author"' -e '"type":"child_report"' -e '"type":"assistant"' -e '"type":"tool_call"' -e '"type":"superseded"' | tail -c "$limit" || exit 4
+`;
+
+const LOCATOR_SCRIPTS: Readonly<Record<TranscriptAgent, string>> = {
+  claude: CLAUDE_LOCATOR_SCRIPT,
+  codex: CODEX_LOCATOR_SCRIPT,
+  fx: FX_LOCATOR_SCRIPT,
+};
+
 /** Bounded repository listing: a fixed literal script, output capped on the device. Not a
  * repository or no git prints nothing, which yields no terms. */
 const REPOSITORY_SCRIPT = `set -u
@@ -99,9 +127,8 @@ git -c core.quotePath=false ls-files 2>/dev/null | head -c 262144
 
 /** The exact invocation: `sh -c '<fixed script>' sh <id> <raw tail bytes> <limit bytes>`. */
 export function dictationTranscriptCommand(agent: TranscriptAgent, agentSessionId: string, read: DictationRead): { command: string; args: string[] } {
-  const script = agent === "claude" ? CLAUDE_LOCATOR_SCRIPT : CODEX_LOCATOR_SCRIPT;
   const sizes = DICTATION_READ_SIZES[read];
-  return { command: "sh", args: ["-c", script, "sh", agentSessionId, String(sizes.rawTailBytes), String(sizes.limitBytes)] };
+  return { command: "sh", args: ["-c", LOCATOR_SCRIPTS[agent], "sh", agentSessionId, String(sizes.rawTailBytes), String(sizes.limitBytes)] };
 }
 
 export const DICTATION_REPOSITORY_COMMAND: { command: string; args: string[] } = { command: "sh", args: ["-c", REPOSITORY_SCRIPT, "sh"] };
@@ -179,6 +206,7 @@ function isObject(value: unknown): value is JsonObject {
 /** Every record type is allow-listed; a tail read starts mid-line, so an unparsable line is skipped
  * like any other. */
 export function parseDictationTranscript(agent: TranscriptAgent, text: string): DictationEntry[] {
+  if (agent === "fx") return parseFx(text);
   const entries: DictationEntry[] = [];
   for (const line of text.split("\n")) {
     const trimmed = line.replace(/^[ \t]+|[ \t]+$/g, "");
@@ -316,6 +344,76 @@ function codexCommand(value: unknown): string | null {
   const parts = value as string[];
   if (parts.length >= 3 && (parts[parts.length - 2] === "-lc" || parts[parts.length - 2] === "-c")) return parts[parts.length - 1]!;
   return parts.join(" ");
+}
+
+/** fx tool argument fields that name things. Never `content`, `old_string`, `new_string`, `chars`,
+ * `message` or any other body. */
+const FX_TOOL_FIELDS = ["path", "pattern", "include", "query", "url", "command"];
+
+/** fx's log, read as a sequence because a record can take back earlier ones: `author` and
+ * `child_report` say who wrote the message right before them, `superseded` drops its whole turn (a
+ * later turn repeats it). A type not handled here is bookkeeping, or repeats a record that is. */
+function parseFx(text: string): DictationEntry[] {
+  let collected: { turn: number; entry: DictationEntry }[] = [];
+  // Whether the record before the current one gave the last collected entry, a prompt. Every line
+  // clears it, unreadable ones too: only the very next record can say who wrote a message.
+  let afterPrompt = false;
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    const disownable = afterPrompt;
+    afterPrompt = false;
+    const record = parsedObject(line);
+    if (!record || record.kind !== "item") continue;
+    const turn = record.turn;
+    const data = record.data;
+    if (typeof turn !== "number" || !isObject(data)) continue;
+
+    const found: DictationEntry[] = [];
+    switch (record.type) {
+      // `steering` is what the person types while the agent works.
+      case "user":
+      case "steering":
+        if (typeof data.text === "string") pushPrompt(data.text, found);
+        afterPrompt = found.length > 0;
+        break;
+      // A parent agent wrote the message before this record, not the person.
+      case "author":
+        if (disownable && data.by !== "user") collected.pop();
+        break;
+      // A subagent's report arrived as the message before this record.
+      case "child_report":
+        if (disownable) collected.pop();
+        break;
+      case "assistant":
+        if (typeof data.text === "string") pushProse(data.text, found);
+        break;
+      case "tool_call": {
+        // `arguments_json` is a JSON object serialised as a string.
+        const args = typeof data.arguments_json === "string" ? parsedObject(data.arguments_json) : null;
+        if (!args) break;
+        const values = FX_TOOL_FIELDS.map((field) => args[field]).filter((value): value is string => typeof value === "string");
+        pushTool(typeof data.tool_name === "string" ? data.tool_name : null, values, found);
+        break;
+      }
+      case "superseded":
+        collected = collected.filter((item) => item.turn !== turn);
+        break;
+      default:
+        break; // everything else: no entry
+    }
+    for (const entry of found) collected.push({ turn, entry });
+  }
+  return collected.map((item) => item.entry);
+}
+
+/** The JSON object in `text`; null when it is not JSON or not an object. */
+function parsedObject(text: string): JsonObject | null {
+  try {
+    const value: unknown = JSON.parse(text);
+    return isObject(value) ? value : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Whole-text wrappers that are machine injection, matched at the start of the message only. */
