@@ -25,7 +25,8 @@ point) and fail loudly rather than degrade silently when it is not.
 ## Figure out where you are first
 
 With the coflux plugin installed, Claude Code and Codex receive a `<coflux-session>` block at
-session start (and again after context compaction). Your coordinates are in it; use them directly.
+session start (and again after context compaction); fx receives the same block at session start from
+the managed terminal integration (below). Your coordinates are in it; use them directly.
 Without that block (no plugin, hand-wired hooks, hook not trusted yet), read the environment:
 
 ```sh
@@ -373,11 +374,14 @@ when to prefer it over a terminal.
 
 ## Managed terminal integration
 
-Coflux terminals load this capability for Claude Code and Codex automatically. `coflux agent status`
-shows this terminal's integration acknowledgements (an unconfirmed run has not successfully executed
-its context hook; it does not prove that approval is pending). Codex asks for native hook review
-when needed: use `/hooks`. Do not edit trust hashes or the user's global configuration. Each agent
-keeps its own immutable CLI and skill files; relaunching the agent selects the installed device
-version, including from an already-open supported shell. `COFLUX_AGENT_INTEGRATION=off claude` (or
-`codex`) bypasses managed integration for one invocation; `coflux agent run <claude|codex> -- ...`
-launches explicitly when a custom shell alias takes precedence over automatic integration.
+Coflux terminals load this capability for Claude Code, Codex and fx automatically. `coflux agent
+status` shows this terminal's integration acknowledgements (an unconfirmed run has not successfully
+executed its context hook; it does not prove that approval is pending). Hooks need the user's
+approval in two hosts: Codex asks for native hook review when needed (`/hooks`), and fx waits until
+the user runs `/trust` once. fx also needs its hooks switched on; when they are off, the launch
+reports the integration as unavailable and names the setting. Do not edit trust hashes or the user's
+global configuration. Each agent keeps its own immutable CLI and skill files; relaunching the agent
+selects the installed device version, including from an already-open supported shell.
+`COFLUX_AGENT_INTEGRATION=off claude` (or `codex`, `fx`) bypasses managed integration for one
+invocation; `coflux agent run <claude|codex|fx> -- ...` launches explicitly when a custom shell alias
+takes precedence over automatic integration.

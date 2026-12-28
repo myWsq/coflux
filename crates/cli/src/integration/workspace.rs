@@ -11,11 +11,19 @@ fn run_status() -> Value {
         .unwrap_or(json!({}))
 }
 
-fn selection_file(session: &str) -> PathBuf {
+/// The hosts whose conversations keep a selection: the id, the name in messages, and what the user
+/// does to approve the host's hooks.
+const HOSTS: &[(&str, &str, &str)] = &[
+    ("codex", "Codex", "Review /hooks"),
+    ("fx", "fx", "Run /trust"),
+];
+
+fn selection_file(host: &str, session: &str) -> PathBuf {
     // A resumed conversation may have a new launcher run and a different PTY.
     // Keep device/project boundaries even when the same COFLUX_HOME is shared.
+    // These bytes name files that already exist for Codex: never change them.
     let key = json!([
-        "codex",
+        host,
         env("COFLUX_DEVICE_ID"),
         env("COFLUX_PROJECT_ID"),
         session
@@ -26,8 +34,8 @@ fn selection_file(session: &str) -> PathBuf {
     ))
 }
 
-fn read_selection(session: &str) -> Result<Option<Value>, String> {
-    let bytes = match fs::read(selection_file(session)) {
+fn read_selection(host: &str, session: &str) -> Result<Option<Value>, String> {
+    let bytes = match fs::read(selection_file(host, session)) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.to_string()),
@@ -48,13 +56,14 @@ pub fn enter(path: &str) -> Result<Value, String> {
     let path = fs::canonicalize(path).map_err(|e| format!("Cannot enter workspace: {e}"))?;
     let status = run_status();
     let session = string(&status, "agentSessionId");
-    let destination = if status["agent"] == "codex" {
+    let managed = HOSTS.iter().find(|(host, ..)| status["agent"] == *host);
+    let destination = if let Some((host, name, approve)) = managed {
         if session.is_empty() {
-            return Err("Codex session identity is unavailable. Review /hooks and retry after the session hook runs.".into());
+            return Err(format!("{name} session identity is unavailable. {approve} and retry after the session hook runs."));
         }
-        let file = selection_file(&session);
+        let file = selection_file(host, &session);
         private_dir(file.parent().unwrap()).map_err(|e| e.to_string())?;
-        Some(file)
+        Some((file, name))
     } else {
         None
     };
@@ -71,9 +80,9 @@ pub fn enter(path: &str) -> Result<Value, String> {
             "The local runtime did not confirm a workspace identity and absolute path".into(),
         );
     }
-    if let Some(file) = &destination {
+    if let Some((file, name)) = &destination {
         atomic_json(file, &json!({"workspaceId": result["workspaceId"], "path": result["path"]}))
-            .map_err(|e| format!("Terminal moved to {}, but saving the Codex selection failed: {e}. Run workspace enter again before continuing.", result["path"]))?;
+            .map_err(|e| format!("Terminal moved to {}, but saving the {name} selection failed: {e}. Run workspace enter again before continuing.", result["path"]))?;
     }
     result["resumeSupported"] = json!(destination.is_some());
     result["hostCwdChanged"] = json!(false);
@@ -81,8 +90,8 @@ pub fn enter(path: &str) -> Result<Value, String> {
     Ok(result)
 }
 
-fn unavailable(event: &str, error: &str) {
-    record("unavailable", "codex");
+fn unavailable(host: &str, event: &str, error: &str) {
+    record("unavailable", host);
     let context = format!("<coflux-session>Cannot verify the explicitly selected workspace: {}. Do not resume task edits in the host's original cwd or use stale workspace coordinates. Inspect the target and run coflux workspace enter <path> to select a valid workspace, or retry when the daemon is available.</coflux-session>", json!(error));
     if event == "SessionStart" {
         println!("{context}");
@@ -96,7 +105,7 @@ fn unavailable(event: &str, error: &str) {
 
 /// Return true when an explicit selection handled this context event. No command
 /// text parsing and no migration based on an individual tool's workdir.
-pub(super) fn hook(root: &Path, payload: &Value) -> bool {
+pub(super) fn hook(root: &Path, payload: &Value, host: &str) -> bool {
     let event = string(payload, "hook_event_name");
     if !["SessionStart", "UserPromptSubmit", "PostToolUse"].contains(&event.as_str()) {
         return false;
@@ -112,16 +121,16 @@ pub(super) fn hook(root: &Path, payload: &Value) -> bool {
         previous["workspacePath"] = Value::Null;
         previous["state"] = json!("unconfirmed");
     }
-    previous["agent"] = json!("codex");
+    previous["agent"] = json!(host);
     if let Some(file) = status_file() {
         let _ = private_dir(file.parent().unwrap());
         let _ = atomic_json(&file, &previous);
     }
-    let selected = match read_selection(&session) {
+    let selected = match read_selection(host, &session) {
         Ok(Some(selected)) => selected,
         Ok(None) => return false,
         Err(error) => {
-            unavailable(&event, &error);
+            unavailable(host, &event, &error);
             return true;
         }
     };
@@ -146,16 +155,16 @@ pub(super) fn hook(root: &Path, payload: &Value) -> bool {
     })();
     match checked {
         Ok(current) => {
-            record("ready", "codex");
+            record("ready", host);
             if event == "SessionStart"
                 || previous["state"] != "ready"
                 || previous["workspaceId"] != current["workspaceId"]
                 || previous["workspacePath"] != current["path"]
             {
-                emit_context(root, &current, "codex", &event);
+                emit_context(root, &current, host, &event);
             }
         }
-        Err(error) => unavailable(&event, &error),
+        Err(error) => unavailable(host, &event, &error),
     }
     true
 }

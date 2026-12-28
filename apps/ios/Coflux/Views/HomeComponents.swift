@@ -7,8 +7,8 @@ import SwiftUI
 // HomeSections.swift.
 
 /// An agent's mark in a rounded square, with an optional state dot on its corner: Clawd for
-/// claude, >_ for codex, the Antigravity mark for agy, an initial for another agent, the terminal
-/// symbol for a shell.
+/// claude, >_ for codex, the Antigravity mark for agy, the fx mark for fx, an initial for another
+/// agent, the terminal symbol for a shell.
 struct AgentAvatar: View {
     enum Mark {
         case agent(String)
@@ -59,6 +59,10 @@ struct AgentAvatar: View {
                     .foregroundStyle(Theme.foreground)
             case "agy":
                 AgyMark()
+                    .fill(Theme.foreground)
+                    .frame(width: size * 0.46, height: size * 0.46)
+            case "fx":
+                FxMark()
                     .fill(Theme.foreground)
                     .frame(width: size * 0.46, height: size * 0.46)
             default:

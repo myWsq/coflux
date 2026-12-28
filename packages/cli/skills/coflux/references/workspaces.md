@@ -7,7 +7,7 @@ answers "not in this workspace or does not exist" or "predates the daemon upgrad
 ## Contents
 
 - Two workspaces to keep apart: owning and effective
-- Explicitly enter a workspace (`coflux workspace enter`, the way for Codex)
+- Explicitly enter a workspace (`coflux workspace enter`, the way for Codex and fx)
 - Claude: coflux follows you into a git worktree (`EnterWorktree` / `ExitWorktree`)
 
 ## Two workspaces to keep apart: owning and effective
@@ -44,8 +44,8 @@ prompt, so ask `coflux workspace` yourself right after a `cd`.
 
 ## Explicitly enter a workspace
 
-Use this workflow when the task should move into another worktree, particularly in Codex, which
-does not provide Claude's `EnterWorktree` tool:
+Use this workflow when the task should move into another worktree, particularly in Codex and fx,
+which do not provide Claude's `EnterWorktree` tool:
 
 1. Select an existing worktree from `coflux workspace list --device <deviceId>`, or create one with
    `coflux workspace new --project <projectId> --branch <branch>`. Use the returned workspace path.
@@ -58,15 +58,17 @@ does not provide Claude's `EnterWorktree` tool:
    **in that directory** and use its workspace ID for account operations.
 
 `hostCwdChanged: false` is intentional: neither this command nor a one-off shell `cd` can change
-Codex's default directory or sandbox permissions. A successful terminal move is not proof that
+the host's default directory or sandbox permissions. A successful terminal move is not proof that
 later tools operate there. Keep the selected path in task context and verify it before editing.
 Use the same enter command with the original path to return; returning does not delete a worktree.
 Temporary reads, checks or commands elsewhere do not change the explicit selection.
 
-For a device-managed Codex session, `resumeSupported: true` means the selection is saved by native
-conversation ID. Hooks inject the selected path after the switch and restore it after compaction
-or resume, including resume in another Coflux terminal of the same project and device. A new
-conversation does not inherit the selection. If the saved path is missing or cannot be verified,
+For a device-managed Codex or fx session, `resumeSupported: true` means the selection is saved by
+native conversation ID. Hooks inject the selected path after the switch and restore it on resume,
+including resume in another Coflux terminal of the same project and device, and in Codex also after
+compaction. A new conversation does not inherit the selection. If the command answers that the
+session identity is unavailable, the host's hooks have not run yet: ask the user to approve them
+(`/hooks` in Codex, `/trust` in fx), then retry. If the saved path is missing or cannot be verified,
 the hook reports it; do not silently resume edits in the original directory. Select a valid
 workspace explicitly, or retry after connectivity returns. Plain terminals and Claude receive
 `resumeSupported: false`; Claude's native directory tools provide its session directory behavior.
