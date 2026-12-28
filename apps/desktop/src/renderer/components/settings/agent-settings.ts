@@ -1,6 +1,6 @@
 /**
  * Coding agents the desktop can launch from the new-tab menu (plan 20261001-desktop-agents): the
- * fixed four-agent catalog and the rules over the per-agent `{ enabled, command }` configuration.
+ * fixed five-agent catalog and the rules over the per-agent `{ enabled, command }` configuration.
  *
  * The configuration itself is the account's (plan 20261002-account-agent-settings): it lives on the
  * center and reaches this desktop through `@coflux/client`'s store (`agentSettings`), which keeps
@@ -11,7 +11,7 @@
  * store views live in agent-settings-store.ts.
  */
 
-export type AgentId = "claude" | "codex" | "cursor" | "grok";
+export type AgentId = "claude" | "codex" | "cursor" | "grok" | "fx";
 
 export type AgentDefinition = {
   id: AgentId;
@@ -27,6 +27,7 @@ export const AGENT_CATALOG: readonly AgentDefinition[] = [
   { id: "codex", name: "Codex", placeholderCommand: "codex" },
   { id: "cursor", name: "Cursor", placeholderCommand: "cursor-agent" },
   { id: "grok", name: "Grok", placeholderCommand: "grok" },
+  { id: "fx", name: "fx", placeholderCommand: "fx" },
 ];
 
 export type AgentSetting = {
@@ -56,6 +57,7 @@ export const DEFAULT_AGENT_SETTINGS: AgentSettings = Object.freeze({
   codex: OFF,
   cursor: OFF,
   grok: OFF,
+  fx: OFF,
 });
 
 export function isAgentId(value: unknown): value is AgentId {
@@ -93,6 +95,7 @@ export function agentSettingsFromAccount(account: AccountAgentSettingsShape): Ag
     codex: settingOf(account.codex),
     cursor: settingOf(account.cursor),
     grok: settingOf(account.grok),
+    fx: settingOf(account.fx),
   };
 }
 

@@ -47,7 +47,7 @@ const COLLAPSE_MS = 160;
 const SEED_RADIUS = 16;
 
 type TerminalPaperProps = {
-  /** 内置 agent 名（claude / codex）。 */
+  /** Built-in agent name (claude / codex / fx). */
   agent: string;
   /** agent 自己的会话标识；调用方已确认可用。 */
   agentSessionId: string;
