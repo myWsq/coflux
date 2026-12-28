@@ -11,10 +11,10 @@ import {
   sanitizeAgentCommand,
 } from "./agent-settings";
 
-test("the catalog is Claude Code, Codex, Cursor, Grok in that order", () => {
+test("the catalog is Claude Code, Codex, Cursor, Grok, fx in that order", () => {
   assert.deepEqual(
     AGENT_CATALOG.map((agent) => agent.id),
-    ["claude", "codex", "cursor", "grok"],
+    ["claude", "codex", "cursor", "grok", "fx"],
   );
 });
 
@@ -33,7 +33,7 @@ test("ids the catalog does not know are ignored; malformed entries read as off w
   assert.deepEqual(settings.claude, { enabled: false, command: "" });
   assert.deepEqual(settings.codex, { enabled: true, command: "codex" });
   assert.deepEqual(settings.grok, { enabled: false, command: "" });
-  assert.deepEqual(Object.keys(settings).sort(), ["claude", "codex", "cursor", "grok"]);
+  assert.deepEqual(Object.keys(settings).sort(), ["claude", "codex", "cursor", "fx", "grok"]);
 });
 
 test("on with a blank command is not effective; off is never effective", () => {
