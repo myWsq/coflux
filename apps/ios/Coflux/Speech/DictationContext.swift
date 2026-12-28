@@ -144,6 +144,7 @@ enum DictationTranscript {
     enum Agent: Sendable {
         case claude
         case codex
+        case fx
     }
 
     struct Entry: Sendable, Equatable {
@@ -197,7 +198,7 @@ enum DictationTranscript {
     /// Cap for one tool-input value (D9), in characters.
     private static let maxToolValueCharacters = 300
 
-    /// Exit codes shared by both scripts: 3 = not found, 4 = read failed or bad arguments. `$2` is
+    /// Exit codes shared by the scripts: 3 = not found, 4 = read failed or bad arguments. `$2` is
     /// the raw tail size, `$3` the printed limit; both must be plain digits. Lines carrying tool
     /// results are dropped before the limit is applied, so the printed body is conversation.
     private static let claudeLocatorScript = """
@@ -248,10 +249,37 @@ enum DictationTranscript {
 
     """
 
+    /// fx keeps one log per conversation, at a path the id names, so there is nothing to search for.
+    /// The log is mostly bookkeeping: only lines holding a record type `collectFx` knows are kept.
+    /// That is a prefilter, the parser decides. `LC_ALL=C` and `-a` make grep work on bytes: the raw
+    /// tail can start inside a multi-byte character, which GNU grep would answer with "binary file
+    /// matches" in place of the lines. A line cut in half by either limit is not JSON any more, and
+    /// the parser skips it.
+    private static let fxLocatorScript = """
+    set -u
+    id="$1"
+    raw="$2"
+    limit="$3"
+    case "$raw" in ''|*[!0-9]*) echo "bad size" >&2; exit 4;; esac
+    case "$limit" in ''|*[!0-9]*) echo "bad size" >&2; exit 4;; esac
+    dir=${FX_HOME:-}
+    if [ -z "$dir" ]; then
+      if [ -z "${HOME:-}" ]; then echo "HOME is not set" >&2; exit 4; fi
+      dir=$HOME/.fx
+    fi
+    log=$dir/sessions/v2/$id/log.jsonl
+    if [ ! -f "$log" ]; then exit 3; fi
+    size=$(wc -c < "$log") || exit 4
+    printf 'coflux-transcript %s %s\\n' "$size" "$limit"
+    tail -c "$raw" "$log" | LC_ALL=C grep -a -F -e '"type":"user"' -e '"type":"steering"' -e '"type":"author"' -e '"type":"child_report"' -e '"type":"assistant"' -e '"type":"tool_call"' -e '"type":"superseded"' | tail -c "$limit" || exit 4
+
+    """
+
     static func agent(of name: String) -> Agent? {
         switch name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "claude": return .claude
         case "codex": return .codex
+        case "fx": return .fx
         default: return nil
         }
     }
@@ -268,7 +296,11 @@ enum DictationTranscript {
 
     /// The exact invocation: `sh -c '<fixed script>' sh <id> <raw tail bytes> <limit bytes>`.
     static func command(agent: Agent, agentSessionID: String, read: Read) -> (command: String, args: [String]) {
-        let script = agent == .claude ? claudeLocatorScript : codexLocatorScript
+        let script = switch agent {
+        case .claude: claudeLocatorScript
+        case .codex: codexLocatorScript
+        case .fx: fxLocatorScript
+        }
         return ("sh", ["-c", script, "sh", agentSessionID, String(read.rawTailBytes), String(read.limitBytes)])
     }
 
@@ -292,15 +324,21 @@ enum DictationTranscript {
     /// skipped like any other.
     static func parse(agent: Agent, text: Substring) -> [Entry] {
         var entries: [Entry] = []
+        var fxProgress = FxProgress()
         for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty,
                   let data = trimmed.data(using: .utf8),
                   let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            else { continue }
+            else {
+                // Still a record: what follows it is not about the message before it.
+                fxProgress.followsMessage = false
+                continue
+            }
             switch agent {
             case .claude: collectClaude(record, into: &entries)
             case .codex: collectCodex(record, into: &entries)
+            case .fx: collectFx(record, progress: &fxProgress, into: &entries)
             }
         }
         return entries
@@ -404,6 +442,69 @@ enum DictationTranscript {
         guard let parts = value as? [String], !parts.isEmpty else { return nil }
         if parts.count >= 3, parts[parts.count - 2] == "-lc" || parts[parts.count - 2] == "-c" { return parts[parts.count - 1] }
         return parts.joined(separator: " ")
+    }
+
+    // MARK: fx
+
+    /// fx `tool_call` argument fields that name things (D9). Never `content`, `old_string`,
+    /// `new_string`, `chars` or `message`.
+    private static let fxToolFields = ["path", "pattern", "include", "query", "url", "command"]
+
+    /// What an fx record can need to know about the ones before it.
+    private struct FxProgress {
+        /// The turn of each entry, index for index: `superseded` takes a whole turn back.
+        var turns: [Int] = []
+        /// The previous record was a message and is the last entry. The record right after a message
+        /// says when somebody other than the person wrote it.
+        var followsMessage = false
+    }
+
+    private static func collectFx(_ record: [String: Any], progress: inout FxProgress, into entries: inout [Entry]) {
+        let followsMessage = progress.followsMessage
+        progress.followsMessage = false
+        guard record["kind"] as? String == "item",
+              let type = record["type"] as? String,
+              let turn = record["turn"] as? Int,
+              let data = record["data"] as? [String: Any]
+        else { return }
+        let count = entries.count
+        switch type {
+        // `steering` is typed while the agent works.
+        case "user", "steering":
+            pushPrompt(data["text"] as? String ?? "", into: &entries)
+            progress.followsMessage = entries.count > count
+        case "assistant":
+            pushProse(data["text"] as? String ?? "", into: &entries)
+        case "tool_call":
+            // `arguments_json` is a JSON object serialised as a string.
+            guard let raw = data["arguments_json"] as? String,
+                  let json = raw.data(using: .utf8),
+                  let arguments = try? JSONSerialization.jsonObject(with: json) as? [String: Any]
+            else { return }
+            pushTool(data["tool_name"] as? String, values: fxToolFields.compactMap { arguments[$0] as? String }, into: &entries)
+        case "author":
+            // A parent agent wrote the message, not the person.
+            if followsMessage, data["by"] as? String != "user" {
+                entries.removeLast()
+                progress.turns.removeLast()
+            }
+        case "child_report":
+            // The message is a subagent's report.
+            if followsMessage {
+                entries.removeLast()
+                progress.turns.removeLast()
+            }
+        case "superseded":
+            // The turn was abandoned and a later one repeats it.
+            let kept = entries.indices.filter { progress.turns[$0] != turn }
+            entries = kept.map { entries[$0] }
+            progress.turns = kept.map { progress.turns[$0] }
+        default:
+            // `assistant_running` repeats the `assistant` record that follows, `input_accepted` the
+            // prompt. Tool results and bookkeeping: no entry.
+            break
+        }
+        if entries.count > count { progress.turns.append(turn) }
     }
 
     // MARK: Shared filters
