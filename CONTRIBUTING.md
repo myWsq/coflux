@@ -4,7 +4,7 @@ Thanks for helping improve Coflux. Please open an issue before a large architect
 
 ## Getting started
 
-Follow the development setup in [README.md](README.md). The repository uses Node.js 22+, pnpm 11, Rust stable, and PostgreSQL. Desktop work requires macOS.
+Follow the development setup in [README.md](README.md). The repository uses Node.js 22+, pnpm 11, Rust stable, and PostgreSQL; building the daemon also needs Zig 0.17.x and Go 1.27.1. Desktop work requires macOS.
 
 Use an isolated branch or worktree. Never run tests against your personal Coflux home or a production database. The integration harness already creates temporary homes, databases, and ports.
 
@@ -28,7 +28,7 @@ node scripts/build-test-transports.mjs
 pnpm -C tests test
 ```
 
-Public README files and release notes are written in English. Internal implementation notes and existing commit conventions are primarily Chinese; clear English issue reports and pull requests are welcome.
+Documentation, code comments, commit messages, and release notes are written in English; clear English issue reports and pull requests are welcome.
 
 ## Releases
 

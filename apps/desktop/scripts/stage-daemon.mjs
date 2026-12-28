@@ -3,7 +3,8 @@
 // 从一个显式给出的产物目录复制到 build/daemon/——electron-builder.yml 的 extraResources 只认这个固定目录，
 // 主进程未打包时也从这里找（src/main/daemon-bundle.ts）。
 // 同时（plan 115）把仓库里的 integrations/claude-plugin 整目录逐字节拷到 build/daemon/claude-plugin/，
-// 随同一个 extraResources 进 Contents/Resources/daemon/claude-plugin——coflux 终端里的 claude 自动带上的就是它。
+// 随同一个 extraResources 进 Contents/Resources/daemon/claude-plugin.
+// The shell wrappers pass it to claude only when the native coflux CLI is missing; otherwise the CLI's own bundle is used.
 //
 // 输入（二选一，缺失即失败，绝不静默出一个不带 daemon 的包）：
 //   node scripts/stage-daemon.mjs --from <dir>

@@ -78,8 +78,9 @@ Use `--init` (or `init: true` in Compose): Node does not reap orphaned processes
 ## Operate your workspaces
 
 ```sh
-# Supply the password through stdin, not in a command-line argument.
-coflux login --username <account> --password-stdin
+# Signs in through the browser. An account with a password can also use --username <account> --password-stdin:
+# supply the password through stdin, not in a command-line argument.
+coflux login
 coflux device list
 coflux workspace list
 coflux terminal new --workspace <id> --cmd 'git status'

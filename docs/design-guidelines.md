@@ -49,11 +49,11 @@ Rationale: 10–11 px had spread into ordinary reading text and was hard to read
 
 ## Workspace activity: SVG dot matrices
 
-Use `ActivityDots` for the four workspace activity states, matching assistant-ui DotMatrix's N×N SVG circles. Running: random flashes in a 4×4 matrix. Awaiting approval: slowly blinking 5×5 exclamation mark. Awaiting an answer: cycling 5×5 ellipsis. Turn complete: static 5×5 check mark. The neutral state remains GitBranch. Do not use `LoaderCircle`, sweeping highlights, Unicode braille, or lucide status icons in this slot.
+Use `ActivityDots` for the five workspace activity states, matching assistant-ui DotMatrix's N×N SVG circles. Running: random flashes in a 4×4 matrix. Awaiting approval: slowly blinking 5×5 exclamation mark. Awaiting an answer: cycling 5×5 ellipsis. Turn complete: static 5×5 check mark. Stopped on an error: static 5×5 cross. The neutral state remains GitBranch. Do not use `LoaderCircle`, sweeping highlights, Unicode braille, or lucide status icons in this slot.
 
 ## Icons: lucide-react, with consistent semantics across clients
 
-Use corresponding icon families for the same meaning on desktop and iOS. Map desktop lucide icons to the nearest iOS SF Symbols, such as `GitBranch` ↔ `arrow.branch` and `Folder` ↔ `folder`. Before adding an icon, check existing imports in `sidebar.tsx` for a reusable choice.
+Use corresponding icon families for the same meaning on desktop and iOS. Map desktop lucide icons to the nearest iOS SF Symbols, such as `Folder` ↔ `folder`; `GitBranch` and `SquareTerminal` use the lucide shapes in the iOS asset catalog (`git-branch`, `square-terminal`). Before adding an icon, check existing imports in `sidebar.tsx` for a reusable choice.
 
 ## File and folder icons: the vendored Catppuccin set, nothing else
 

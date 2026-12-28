@@ -33,6 +33,8 @@ Build the native components first:
 
 ```sh
 cargo build -p coflux-launcher -p coflux-runtime -p coflux-cli -p coflux-ptyd
+node scripts/build-transport.mjs aarch64-apple-darwin target/debug
+node scripts/build-screen-helper.mjs target/debug
 COFLUX_DESKTOP_DAEMON_DIR=../../target/debug pnpm -C apps/desktop run pack
 ```
 
@@ -62,8 +64,8 @@ The main app owns the local device lifecycle. Signing in prepares and connects t
 - Closing the window keeps the app and device online.
 - Fully quitting confirms and ends local terminals.
 - Signing out confirms, ends local terminals, clears local credentials and terminal data, and reconciles remote cleanup. Project files and other devices are preserved.
-- Installing an app update reconnects to the existing runtime. The CLI can be replaced independently.
-- Restarting the terminal-holding Supervisor ends its processes. Runtime updates can be deferred until tasks finish.
+- After an app update, the app moves the running launcher and runtime to the bundled version by itself; terminals stay in `coflux-ptyd`. The CLI can be replaced independently.
+- Updating the terminal-holding `coflux-ptyd` ends its processes. The app asks first, and that update can be deferred until tasks finish.
 
 Full Disk Access guidance targets **Coflux.app**. Runtime binaries retain their application signature rather than receiving a separate ad-hoc identity during installation. A legacy LaunchAgent migration requires an explicit user action; it must not silently interrupt existing terminals.
 

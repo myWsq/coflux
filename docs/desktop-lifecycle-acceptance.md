@@ -36,7 +36,7 @@ It verifies real WebSocket account control, offline local cleanup, outbox retrie
    printf 'BEFORE=%s PID=%s\n' "$COFLUX_CHECK" "$$"
    ```
 
-   Record `runtime.sock` status: instanceId, runtimeId, sessionId, taskId, and PID. Accumulate the UDS response through a newline before parsing; the first data event need not contain complete JSON.
+   Record `runtime.sock` status: instanceId, runtimeId, and session ids. Accumulate the UDS response through a newline before parsing; the first data event need not contain complete JSON.
 7. Publish the new manifest to the test feed, wait for the built-in updater to download it, and click Update in the app. Confirm that Squirrel replaced and restarted the app, the running version changed, and userData still points to the test directory. Print the variable and PID again in the same terminal; both must match their pre-update values. Compare runtime status as well. A forced restart, reattach, or visible terminal history alone does not establish a successful real update.
 
 ## Windows, quit, logout, and permissions
@@ -44,11 +44,11 @@ It verifies real WebSocket account control, offline local cleanup, outbox retrie
 - Click the window's red close button: the app, runtime, and shell must stay alive. Reopening through the Dock/LaunchServices must allow continued input. `Cmd+W` closes a terminal tab and cannot substitute for the window-close test.
 - With a live terminal, press `Cmd+Q`: canceling preserves the variable/PID; confirming ends the app, runtime, and terminals.
 - With a live terminal, choose Log Out in the account menu: canceling leaves it running; confirming returns to login, removes local terminals and plaintext credentials, cleans up this device's cloud terminal records, and invalidates the old session without affecting other devices. Record logout without live terminals separately.
-- Grant Full Disk Access only to the test `.app`; do not add the supervisor or substitute the real installation. Run `/bin/ls "$HOME/Library/Safari" >/dev/null` in an actual terminal and record only its exit code. Verify before authorization, after authorization, and after updating. TCC logs for other services, such as ScreenCapture/AppleEvents, do not establish terminal Full Disk Access ownership.
+- Grant Full Disk Access only to the test `.app`; do not add the launcher or runtime, or substitute the real installation. Run `/bin/ls "$HOME/Library/Safari" >/dev/null` in an actual terminal and record only its exit code. Verify before authorization, after authorization, and after updating. TCC logs for other services, such as ScreenCapture/AppleEvents, do not establish terminal Full Disk Access ownership.
 - If automation returns only menu AX nodes without a screenshot and clicking produces no state change, record the action as unverified and complete it through actual UI interaction. Do not assume the click succeeded or conclude that the app failed.
 
 ## Cleanup
 
-First send stop to the exact instanceId through the isolated `runtime.sock`, then stop the test app, feed, and center, letting the harness remove its temporary database. Confirm that no process still uses the temporary app before deleting directories.
+First quit the test app and confirm, which stops the isolated launcher and then `coflux-ptyd`. Sending stop through `runtime.sock` by hand is not enough: `coflux-ptyd` stays, and a running app starts the launcher again. Then stop the feed and center, letting the harness remove its temporary database. Confirm that no process still uses the temporary app before deleting directories.
 
 Remove only this test's separate updater/ShipIt caches. Leave production app caches, real services, and other workspaces untouched. If retaining an environment for the user's permission acceptance, explicitly record which test instances remain running rather than claiming cleanup is complete.

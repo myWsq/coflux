@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// The skills in the Claude plugin delivery directory (integrations/claude-plugin, collected by the
-// myWsq/plugins marketplace at a pinned commit SHA) are copies of packages/cli/skills, the single
-// source shipped in the npm package and embedded in the coflux binary. The marketplace contract
-// forbids symlinks, so this script mirrors the whole source tree into the plugin's skills/ directory;
+// The skills in the Claude plugin delivery directory (integrations/claude-plugin, copied whole into
+// Coflux.app by apps/desktop/scripts/stage-daemon.mjs) are copies of packages/cli/skills, the single
+// source shipped in the npm package and embedded in the coflux binary. The copied directory must be
+// self-contained, so this script mirrors the whole source tree into the plugin's skills/ directory;
 // CI runs it with --check so the two never drift. The source tree is authoritative: --check fails on
 // a missing, extra or differing file.
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";

@@ -11,7 +11,7 @@ be open at once for side-by-side UI comparison across branches.
 ## Start it
 
 ```sh
-pnpm dev:desktop:prod        # the default: COFLUX_SERVER_URL=wss://api.coflux.dev/client
+pnpm dev:desktop:prod        # the default: COFLUX_SERVER_URL=wss://api.coflux.cn/client
 pnpm dev:desktop             # local stack: ws://localhost:8787/client
 ```
 
@@ -36,7 +36,7 @@ Coflux desktop preview
   branch    <branch, or (detached)>
   profile   ~/Library/Application Support/Coflux-dev-<slug>
   renderer  http://localhost:<port in 5280-5379>
-  server    wss://api.coflux.dev/client
+  server    wss://api.coflux.cn/client
 ```
 
 `COFLUX_DESKTOP_DEV_DRY_RUN=1 node apps/desktop/scripts/dev.mjs` prints that summary and exits
@@ -62,8 +62,9 @@ worktrees derive. The main worktree is detected from git, never from directory n
 A derived profile is seeded **once**, on its first start: `session-token.bin`, `executor.json` and
 `executor-key.bin` are copied from the baseline profile, so the window opens already signed in. If
 the baseline is not signed in, nothing is copied and the instance starts at the sign-in screen —
-sign in once, and that profile keeps it. After the first start the profiles are independent: signing
-out of one preview does not touch any other.
+sign in once, and that profile keeps it. After the first start the profiles are independent files,
+but a copied sign-in is one server session: signing out of a preview that still uses it also signs out
+the baseline and every other preview seeded from it.
 
 **Against a local server the preview signs in by itself.** An unpackaged build whose server is on a
 loopback host (`pnpm dev:desktop`) logs in at every start with the local server's own

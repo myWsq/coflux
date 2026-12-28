@@ -7,8 +7,8 @@
 // iPhoneOS SDK, unlike the shipped helper, which is built CGO-free; the two
 // builds share no settings on purpose.
 //
-// The artifact is local build output: it is gitignored and never committed, and
-// CI does not build iOS at all.
+// The artifact is build output: it is gitignored and never committed. apps/ios/release.sh
+// builds it before archiving, on a Mac and in ios-release.yml; ci.yml does not build iOS.
 import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, resolve } from "node:path";

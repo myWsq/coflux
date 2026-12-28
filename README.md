@@ -77,7 +77,7 @@ coflux terminal wait <terminal-id>                      # blocks until that comm
 coflux terminal read <terminal-id>                      # the tail of the terminal's scrollback
 coflux terminal close <terminal-id>
 coflux progress "Tests passed; reviewing the diff."
-coflux executor run --prompt "Fix every clippy warning in crates/worker" --write
+coflux executor run --prompt "Fix every clippy warning in crates/runtime" --write
 coflux notify "The migration needs your decision."
 
 # From a separately installed CLI: sign in, then reach another workspace.
@@ -104,15 +104,15 @@ flowchart LR
     Linux --> Terminal
 ```
 
-A long-lived **Supervisor** owns the PTYs, screen state, and terminal history. A separate **Worker** handles networking and device operations. Updating the Worker or reconnecting a client does not replace the process holding your shell.
+A long-lived process, **`coflux-ptyd`**, owns the PTYs. A separate **runtime** keeps screen state and terminal history and handles networking and device operations, and a small **launcher** switches runtime versions and rolls back a bad one. Updating the runtime or the launcher, or reconnecting a client, does not replace the process holding your shell.
 
-Updating or restarting the Supervisor itself is different: defer it until your tasks finish. Coflux does not claim to restore live processes after a Supervisor or OS restart.
+Updating or restarting `coflux-ptyd` itself is different: defer it until your tasks finish. Coflux does not claim to restore live processes after a `coflux-ptyd` or OS restart.
 
 The server coordinates authentication, device discovery, and workspaces. Terminal traffic travels over direct or relayed device channels rather than the central control connection. See [architecture](docs/architecture.md) and [authentication](docs/auth-design.md) for the details; project documentation is maintained in English.
 
 ## Development
 
-You will need **Node.js 22+**, **pnpm 11**, **Rust stable**, and **Docker** for local PostgreSQL. Desktop development requires macOS.
+You will need **Node.js 22+**, **pnpm 11**, **Rust stable**, and **Docker** for local PostgreSQL. Building the daemon, which the integration tests also do, needs **Zig 0.17.x** and **Go 1.27.1** as well. Desktop development requires macOS.
 
 ```sh
 git clone https://github.com/myWsq/coflux.git
@@ -144,7 +144,7 @@ Integration tests run real servers, runtimes, and WebSocket clients with tempora
 | --- | --- |
 | `apps/desktop` | Electron, React, and xterm.js desktop app |
 | `apps/server` | Authentication, coordination, and PostgreSQL storage |
-| `apps/ios` | iOS client source; not part of the 1.0 desktop release |
+| `apps/ios` | Native iPhone app, released separately through TestFlight |
 | `crates/ptyd` | PTY custody |
 | `crates/launcher` | Runtime version pointer, probation, and rollback |
 | `crates/runtime` | Sessiond, networking, Git, filesystem, and device operations |
@@ -154,7 +154,7 @@ Integration tests run real servers, runtimes, and WebSocket clients with tempora
 | `packages/client` | Shared TypeScript client and state |
 | `packages/swift-client` | Shared Swift client and transport |
 | `proto`, `packages/protocol`, `crates/protocol` | Protocol definitions and generated bindings |
-| `integrations/claude-plugin` | Claude Code hooks and agent skill |
+| `integrations/claude-plugin` | Claude Code hooks and agent skills bundled with the desktop app |
 | `tests` | Process-level integration tests |
 
 </details>

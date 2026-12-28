@@ -9,7 +9,7 @@ Running the client — starting it, running several branch previews side by side
 The default is the dev client against **production**:
 
 ```sh
-pnpm dev:desktop:prod        # COFLUX_SERVER_URL=wss://api.coflux.dev/client
+pnpm dev:desktop:prod        # COFLUX_SERVER_URL=wss://api.coflux.cn/client
 ```
 
 The owner's real account already has devices, workspaces and live terminals, so the reviewer reaches the interesting states — a workspace with an open terminal, forwarded ports, notification history — without creating any of them. Starting a local server and daemon instead costs an enrollment round trip and still lands in an empty workbench.
@@ -18,7 +18,7 @@ This is safe to point at production:
 
 - The renderer can do exactly what the installed app can do, under the owner's own account. Nothing is reachable that the owner could not reach by opening Coflux.app.
 - The WebSocket handshake Origin is rewritten unconditionally at startup, and the server admits desktop clients on the control-protocol version alone, so a dev build is admitted exactly like a released one.
-- Development data lives in its own profile — token, identity, loopback grants and the single-instance lock — separate from the installed app. Signing out of a dev preview revokes only its own session.
+- Development data lives in its own profile — token, identity, loopback grants and the single-instance lock — separate from the installed app. Signing out of a dev preview does not sign out the installed app; it does end the session of every other preview still on the same copied sign-in (see the skill).
 
 Use the **local stack** instead for server or daemon protocol changes, and for states production cannot produce on demand — enrollment, pending authorization, a client rejected as outdated. Then follow the isolation in [desktop-lifecycle-acceptance.md](desktop-lifecycle-acceptance.md) rather than pointing a second runtime at the real account.
 
