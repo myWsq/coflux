@@ -63,8 +63,9 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// After starting the helper, how long to keep trying its socket.
 const SPAWN_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SPAWN_CONNECT_INTERVAL: Duration = Duration::from_millis(100);
-/// How long `start` waits for the first hello before the worker carries on without the
-/// capability (it is advertised on the next server connection once the hello lands).
+/// How long `start` waits for the first hello, a stale helper's replacement included, before the
+/// worker carries on without the capability (it is advertised on the next server connection once
+/// the hello lands).
 const FIRST_HELLO_WAIT: Duration = Duration::from_secs(6);
 const RECONNECT_MIN: Duration = Duration::from_secs(1);
 const RECONNECT_MAX: Duration = Duration::from_secs(30);
@@ -207,8 +208,8 @@ pub struct Bridge {
 
 impl Bridge {
     /// Connect (or start) the helper and keep the connection for the worker's life. Returns once
-    /// the first hello attempt settled, or after [`FIRST_HELLO_WAIT`], so the first server
-    /// handshake usually already carries the capability.
+    /// the first hello attempt settled — replacing a stale helper is part of it — or after
+    /// [`FIRST_HELLO_WAIT`], so the first server handshake usually already carries the capability.
     pub async fn start(
         helper: PathBuf,
         expected_version: Option<String>,
@@ -365,12 +366,13 @@ impl Bridge {
                         .await;
                     let was_ready = self.ready();
                     self.disconnected();
-                    self.settle_first_attempt();
                     match outcome {
                         Ok(()) => logln!("[screen] helper connection closed"),
                         Err(ServeError::Stale(message)) => {
                             // Not a reconnect loop: the stale helper was told to retire and gives
                             // up its socket at once; the next attempt starts the current binary.
+                            // It is still the first attempt: settling here would let the worker
+                            // authenticate without the capability moments before it is ready.
                             logln!("[screen] {message}; replacing it with the shipped helper");
                             if socket_gone(&home).await {
                                 backoff = RECONNECT_MIN;
@@ -380,6 +382,7 @@ impl Bridge {
                         }
                         Err(error) => logln!("[screen] helper connection failed: {error}"),
                     }
+                    self.settle_first_attempt();
                     if was_ready {
                         backoff = RECONNECT_MIN;
                     }
@@ -959,5 +962,81 @@ mod tests {
         ));
         assert!(matches!(served.await.unwrap(), Err(ServeError::Stale(_))));
         assert!(!bridge.ready());
+    }
+
+    /// An update leaves the previous version's helper running, so the first helper the new runtime
+    /// meets is stale. Replacing it belongs to the first attempt: `start` returning before the
+    /// replacement is ready means a first server handshake without `screen_v1`, which nothing
+    /// corrects until that connection drops.
+    #[tokio::test]
+    async fn start_waits_for_the_replacement_of_a_stale_helper() {
+        use std::os::unix::fs::PermissionsExt;
+        use tokio::net::UnixListener;
+
+        async fn next_frame(stream: &mut UnixStream) -> screen_helper_frame::Payload {
+            let mut parser = RecordParser::new();
+            let mut buf = [0u8; 4096];
+            let mut frame = None;
+            while frame.is_none() {
+                let n = stream.read(&mut buf).await.unwrap();
+                assert!(n > 0);
+                parser
+                    .push(&buf[..n], |record| frame = Some(ScreenHelperFrame::decode(record).unwrap()))
+                    .unwrap();
+            }
+            frame.unwrap().payload.unwrap()
+        }
+
+        async fn greeted_as(listener: &UnixListener, version: &str) -> UnixStream {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            assert!(matches!(next_frame(&mut stream).await, screen_helper_frame::Payload::Hello(_)));
+            let ack = ScreenHelperFrame {
+                payload: Some(screen_helper_frame::Payload::HelloAck(
+                    coflux_protocol::wire::ScreenHelperHelloAck {
+                        protocol_version: SCREEN_HELPER_PROTOCOL_VERSION,
+                        helper_version: version.into(),
+                        ok: true,
+                        error: None,
+                        permissions: None,
+                        session_active: false,
+                    },
+                )),
+            };
+            write_frame(&mut stream, &ack).await.unwrap();
+            stream
+        }
+
+        let mut random = [0u8; 4];
+        rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut random);
+        let home = std::env::temp_dir().join(format!("coflux-screen-{}", hex::encode(random)));
+        std::fs::create_dir_all(&home).unwrap();
+        let (directory, _) = crate::secret::socket::prepare_directory(home.to_str().unwrap()).unwrap();
+        let socket = directory.join(SOCKET_FILE);
+        let stale = UnixListener::bind(&socket).unwrap();
+        // Stands in for the shipped binary: puts a listener this test owns at the path it is given.
+        let current = UnixListener::bind(directory.join("next.sock")).unwrap();
+        let helper = home.join("helper.sh");
+        std::fs::write(&helper, "#!/bin/sh\nmv \"$(dirname \"$2\")/next.sock\" \"$2\"\nsleep 1\n").unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let helpers = tokio::spawn(async move {
+            let mut stream = greeted_as(&stale, "v2.11.0").await;
+            assert!(matches!(next_frame(&mut stream).await, screen_helper_frame::Payload::Retire(_)));
+            // Like the real helper: the path goes first, so nothing removes its successor's socket.
+            std::fs::remove_file(&socket).unwrap();
+            drop(stale);
+            greeted_as(&current, "v2.12.0").await
+        });
+        let bridge = Bridge::start(
+            helper,
+            Some("v2.12.0".into()),
+            home.to_str().unwrap().to_string(),
+            "builtin".into(),
+            Arc::new(FakeOutlet::default()),
+        )
+        .await;
+        assert!(bridge.ready(), "the first handshake would go out without the screen capability");
+        let _connected = helpers.await.unwrap();
+        std::fs::remove_dir_all(&home).unwrap();
     }
 }
