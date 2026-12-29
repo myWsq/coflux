@@ -126,3 +126,11 @@ Out of scope:
 - Runtime change: ships with the next desktop/daemon release (`v*`); no centre deployment, no protocol change.
 - The fix acts in the runtime that starts after the update, so the release that carries it is also the first update that benefits.
 - Until then, an affected Mac recovers when its server connection is re-established, for example by restarting Coflux.
+
+## Outcome
+
+- Status: COMPLETE — 2026-12-29
+- Mode: self
+- Commits: `1417f38d..27df9ad1`
+- Deviations: none
+- Follow-ups: none. The update itself (v2.32.0's helper replaced by the next version's) can only be observed when the next release installs; the test reproduces the same sequence over a real socket and failed before the fix.
