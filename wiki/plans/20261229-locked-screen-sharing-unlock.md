@@ -188,10 +188,11 @@ Out of scope:
 
 ## Outcome
 
-- Status: COMPLETE — 2026-12-29. The walkthrough of M3 by the user is still open and gates the merge.
+- Status: COMPLETE — 2026-12-29. Merged as PR #163 and released in 2.33.0 on the user's word.
 - Mode: self
 - Commits: from `4322986b` to the branch tip
 - Checks: typecheck, lint, 626/626 tests and the build pass.
 - First walkthrough (M1 and M2), 2026-12-29: the user opened Bytedance Work in Screen Sharing through the preview from Home, with both Macs on one local network, and changed the direction to M3.
 - Deviations: the plan named `pnpm dev:desktop:prod` for the walkthrough, but a dev build ships no transport helper and reaches only its own Mac. The preview was started with an uncommitted edit of `index.ts` that points the native transport at the installed app's `coflux-transport`, reverted once the preview had been built. It stages no daemon, so no second device is registered.
-- Follow-ups: unverified until the walkthrough — different networks, and whether Apple's app reuses a password saved for the device's port. Found on the way and left alone: after a password sign-in remote devices show as offline until ⌘R. Later, on the user's word: delete the embedded screen.
+- Second walkthrough (M3), 2026-12-29: the user opened Bytedance Work and Apple's app saved the password under `127.0.0.1:43048`, the device's own port. Bytedance Work then moved to a phone hotspot: the live connection stalled for about 4 s and went on, and new connections through the forward were answered in about 45 ms. Working in the picture across networks was not confirmed.
+- Follow-ups: after a network change or a wake the remote's runtime took 81 s and 48 s to reach the centre again, and shows as offline meanwhile; fixed separately. Found on the way and left alone: after a password sign-in remote devices show as offline until ⌘R. Later, on the user's word: delete the embedded screen.
