@@ -1,20 +1,44 @@
 # Remote screen (「屏幕」)
 
-Plans `20260929-remote-desktop` and `20261011-standalone-device-screen`. Coflux Desktop views and
-drives another of the account's Macs from a standalone view of that device's screen. Nothing else is
-installed on either Mac.
+Plans `20260929-remote-desktop`, `20261011-standalone-device-screen` and
+`20261229-locked-screen-sharing-unlock`. There are two ways to another of the account's Macs:
 
-## Form and entry points
+- **macOS Screen Sharing** (「打开屏幕」), the one every entry point opens. Apple's app shows and drives
+  the remote, its lock screen included; Coflux carries the connection.
+- **The embedded screen** (「打开内嵌屏幕（旧）」), Coflux's own view of that device's screen, which needs
+  nothing turned on but cannot show or unlock a locked Mac. It is kept as a fallback while the first
+  one is tried out; the rest of this document after the next section describes it.
+
+## macOS Screen Sharing
+
+- **Entry points**: the 屏幕 button in the top-right action dock (the current selection's device), the
+  device row's context menu, the ⌘P palette and the device page's empty state. They are offered for
+  every other Mac of the account, whether or not it advertises `screen_v1`; whether Screen Sharing is
+  on there is only known by trying. A failure is a toast: `refused` (Screen Sharing is off, with where
+  to turn it on), `unsupported` (its runtime has no loopback tunnel) or `offline`.
+- **Path** (`apps/desktop/src/main/screen-sharing-forward.ts`, `screen-sharing-ipc.ts`): main probes the
+  remote's loopback port 5900 through the device's loopback tunnel, then opens
+  `vnc://127.0.0.1:<port>` on a listener of its own, each accepted socket spliced into its own tunnel
+  stream. The Macs need no network in common: the tunnel goes direct or through a relay like
+  everything else. The page sends only the device id; the port and the URL are fixed in main. Coflux
+  never sees a password.
+- **The listener** binds loopback only and has no authentication of its own: what protects the remote
+  is the macOS account it asks for. Its port is derived from the device id (41000–48999), so a
+  password saved by Apple's app belongs to one device; if that port is taken, any free one is used. It
+  closes after 10 minutes without a connection and when the app quits; ⌘R leaves it open.
+- **Limits**: Screen Sharing must be on (System Settings → General → Sharing) on the remote. Only the
+  Standard mode works, because High Performance needs UDP 5900–5902 and the tunnel carries TCP. The
+  tunnel's lanes close when this Mac loses the centre, on ⌘R and on sign-out, which drops the picture;
+  Apple's app has to connect again. A sleeping Mac is offline.
+
+## The embedded screen: form and entry point
 
 - A screen belongs to a device, not to a workspace: **at most one per device**. It is not a tab and
   involves no workspace (opening one never creates or needs the device's directory workspace).
-- Opened from the **屏幕 button in the top-right action dock** (the current selection's device: the
-  selected workspace's, the device page's, or the selected screen's), the device row's context menu
-  (「打开屏幕」), the ⌘P palette (「打开屏幕」) and the device page's empty state. They are offered only
-  for a device that advertises `screen_v1` and is not this Mac. On a device whose screen is already
-  open they only select it — same remote session, no takeover — so every workspace of that device
-  lands on the same screen. Pressing the dock button while the screen is selected returns to the
-  selection the user came from.
+- Opened from the device row's context menu (「打开内嵌屏幕（旧）」), offered only for a device that
+  advertises `screen_v1` and is not this Mac. On a device whose screen is already open it only selects
+  it — same remote session, no takeover. While an embedded screen is selected the dock's 屏幕 button is
+  pressed, and pressing it returns to the selection the user came from.
 - An open screen is a **sub-row under its device** in the sidebar's 设备 section (`屏幕 · 1440×900`:
   the connected remote size, else the fixed preset chosen). Clicking it selects the screen; its ×
   (or the status bar's 「断开」) disconnects: the remote session ends, the virtual display goes away,
@@ -70,6 +94,8 @@ coflux-runtime: crates/runtime/src/screen.rs                             per ses
   while a visible session asks, writes it on the remote's changes, and calls
   `webContents.setIgnoreMenuShortcuts` while a picture has focus (probed on Electron 44.3.0: covers
   `role: quit`).
+- **Locked remote**: it cannot be captured or typed into, so the locked overlay's button opens macOS
+  Screen Sharing as above. The helper's 2 s lock polling resumes the picture once the user unlocks.
 - **Renderer**: `screen-records.ts` (records per device: the stable remote session id),
   `screen-runtime.ts` (records and live sessions, keyed by device), `screen-session.ts` (protocol,
   credit, WebCodecs `avc1.64001f` Annex B), `screen-view.tsx` (status bar 直连/中继 + latency,
@@ -103,10 +129,9 @@ physical `KeyboardEvent.code` and are mapped to macOS virtual key codes on the r
   environment has no helper path before that). Headless `cofluxd` installs never offer it.
 - A session left open when the app quits keeps its virtual display and power assertions for the
   helper's 10-minute orphan grace.
-- Takeover: a user-initiated open of a screen that was not open (the dock button, 「打开屏幕」) and
-  「重新接管」 take the session over; selecting an already open screen, automatic reconnects (restore
+- Takeover: a user-initiated open of a screen that was not open (「打开内嵌屏幕（旧）」) and 「重新接管」 take the session over; selecting an already open screen, automatic reconnects (restore
   after restart, lane reopen, resume) never do, and a taken-over screen stays detached until
-  「重新接管」 — including after a restart, where 「打开屏幕」 only selects the restored screen.
+  「重新接管」 — including after a restart, where 「打开内嵌屏幕（旧）」 only selects the restored screen.
 - A helper of another version answering the socket (left by a previous desktop build) is told to
   retire (`ScreenHelperRetire`): it stops listening at once; if it holds a live session the worker
   keeps serving that session over the existing connection and the helper exits when it ends
@@ -114,6 +139,12 @@ physical `KeyboardEvent.code` and are mapped to macOS virtual key codes on the r
   exits now. A helper the worker cannot serve through (protocol, refused hello) gets
   `tear_down`: it ends its session immediately (display removed, arrangement restored) and exits.
   Two helpers never hold virtual displays at the same time.
+- Unlock handoff: Screen Sharing must be turned on in the remote Mac's System Settings → General →
+  Sharing (Coflux does not enable it). The forward closes after a minute with no open connection, and
+  with the device's screen session (disconnect, unmount, window reload), ⌘R and app quit, which cuts a
+  live Apple Screen Sharing window ("connection lost") and abandons a handoff still being prepared;
+  every central disconnect and ⌘R's transport reset also abandon the tunnel lane and drop it. Not covered: a sleeping Mac, FileVault pre-boot or the
+  login window after a reboot.
 - Cursor shapes come from `NSCursor.currentSystem`; when unreadable the helper falls back to
   cursor-in-video.
 - Not measured: a Mac with no physical display at all; decode throughput at 2880×1800@60.

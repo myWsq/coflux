@@ -34,6 +34,8 @@ import { createMainWindow, openExternalIfHttp } from "./window";
 import { createBrowserHost } from "./browser-host";
 import { LoopbackTunnels } from "./loopback-tunnel";
 import { createScreenHost } from "./screen-host";
+import { createScreenSharingForward } from "./screen-sharing-forward";
+import { registerScreenSharingIpc } from "./screen-sharing-ipc";
 import { registerWorkspaceFileIpc } from "./workspace-files";
 import { createDictationCredentials } from "./dictation-credentials";
 import { createDictationHost } from "./dictation-session";
@@ -582,6 +584,18 @@ if (!app.requestSingleInstanceLock()) {
     });
     screenHost.registerIpc(trusted);
     app.once("will-quit", () => screenHost.dispose());
+
+    // Another Mac's screen in macOS Screen Sharing (plan 20261229-locked-screen-sharing-unlock). It
+    // belongs to the app, not to the page: ⌘R leaves its listeners alone, so Apple's app can reconnect.
+    const screenSharing = loopbackTunnels
+      ? createScreenSharingForward({
+          connect: (daemonId, port) => loopbackTunnels.connect(daemonId, port),
+          openUrl: (url) => shell.openExternal(url),
+          log: (message, detail) => log.warn(message, detail),
+        })
+      : undefined;
+    registerScreenSharingIpc(screenSharing, trusted);
+    app.once("will-quit", () => screenSharing?.dispose());
 
     Menu.setApplicationMenu(
       buildAppMenu({

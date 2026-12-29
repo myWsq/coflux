@@ -18,6 +18,7 @@ import { ActivityDots } from "@/components/workbench/pending-dots";
 import { ensureProjectExpanded, readExpandedProjects, summarizeProjectActivity, toggleExpandedProject, type ExpandedProjectsStore } from "@/components/workbench/project-rows";
 import { screenResolutionLabel } from "@/components/workbench/screen-resolution";
 import type { ScreenRuntime } from "@/components/workbench/screen-runtime";
+import { hasSharedScreen } from "@/components/workbench/screen-sharing";
 import { useScreenSessionState } from "@/components/workbench/screen-view";
 import { SHORTCUT_MODIFIER_PREFIX } from "@/components/workbench/shortcut-modifier";
 import { SidebarToggleButton } from "@/components/workbench/sidebar-collapse";
@@ -407,10 +408,12 @@ type SidebarProps = {
   onAddDevice: () => void;
   onRemoveDevice: (daemon: DaemonInfo) => void;
   onRenameDevice: (daemon: DaemonInfo) => void;
-  /** This Mac's daemon id (plan 20260929-remote-desktop): its own row never offers 打开屏幕. */
+  /** This Mac's daemon id: its own row never offers 打开屏幕. */
   localDaemonId: string | null;
-  /** 打开屏幕 on a device row: only for devices advertising the screen helper (`screen_v1`). */
+  /** 打开屏幕 on a device row: another Mac's screen, in macOS Screen Sharing. */
   onOpenScreen: (daemon: DaemonInfo) => void;
+  /** 打开内嵌屏幕（旧）: Coflux's own screen view, only for devices advertising its helper (`screen_v1`). */
+  onOpenEmbeddedScreen: (daemon: DaemonInfo) => void;
   /** Open screens (plan 20261011-standalone-device-screen): each is a sub-row under its device. */
   screens: ScreenRuntime;
   /** The device whose screen is the selection; exclusive with the other two selections. */
@@ -894,8 +897,14 @@ export function Sidebar(props: SidebarProps) {
                   label={`设备「${daemon.name}」操作`}
                   size="sm"
                   items={[
-                    ...(daemon.capabilities.includes(SCREEN_CAPABILITY) && daemon.daemonId !== props.localDaemonId
-                      ? [{ label: "打开屏幕", isDisabled: !daemon.online, onClick: () => props.onOpenScreen(daemon) }, { type: "divider" as const }]
+                    ...(hasSharedScreen(daemon, props.localDaemonId)
+                      ? [
+                          { label: "打开屏幕", isDisabled: !daemon.online, onClick: () => props.onOpenScreen(daemon) },
+                          ...(daemon.capabilities.includes(SCREEN_CAPABILITY)
+                            ? [{ label: "打开内嵌屏幕（旧）", isDisabled: !daemon.online, onClick: () => props.onOpenEmbeddedScreen(daemon) }]
+                            : []),
+                          { type: "divider" as const },
+                        ]
                       : []),
                     { label: "重命名", onClick: () => props.onRenameDevice(daemon) },
                     { label: "复制标识", onClick: () => copyEntityHandle("device", daemon.daemonId) },

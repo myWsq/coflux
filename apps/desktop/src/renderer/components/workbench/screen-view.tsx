@@ -20,6 +20,7 @@ import {
 } from "@/components/workbench/screen-resolution";
 import { modifierBits, type ScreenSession, type ScreenSessionState } from "@/components/workbench/screen-session";
 import type { ScreenRuntime } from "@/components/workbench/screen-runtime";
+import { openScreenSharing } from "@/components/workbench/screen-sharing";
 
 /**
  * Remote screens' views (plan 20260929-remote-desktop; a standalone view per device since plan
@@ -425,7 +426,7 @@ function ScreenView({ entry, runtime, client, immersiveDaemonId, onToggleImmersi
             style={remoteCursorStyle(cursor, display, pictureSize)}
           />
         ) : null}
-        <StateOverlay phase={phase} state={state} deviceOnline={deviceOnline} deviceName={daemon?.name ?? "设备"} session={session} />
+        <StateOverlay phase={phase} state={state} deviceOnline={deviceOnline} deviceName={daemon?.name ?? "设备"} daemonId={daemonId} session={session} />
         {phase === "streaming" && !pictureFocused && entry.visible ? (
           <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-md bg-background/80 px-2 py-1 text-2xs text-muted-foreground backdrop-blur">
             点击画面后，键盘和鼠标都发往远端
@@ -572,7 +573,27 @@ function phaseLabel(phase: ScreenSessionState["phase"]): string {
   }
 }
 
-function StateOverlay({ phase, state, deviceOnline, deviceName, session }: { phase: ScreenSessionState["phase"]; state: ScreenSessionState | null; deviceOnline: boolean; deviceName: string; session: ScreenSession | null }) {
+/** The lock screen cannot be captured, so unlocking happens in macOS Screen Sharing. */
+function LockedOverlayBody({ daemonId, deviceName, deviceOnline }: { daemonId: string; deviceName: string; deviceOnline: boolean }) {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const open = async () => {
+    setPending(true);
+    setError(await openScreenSharing(daemonId, deviceName));
+    setPending(false);
+  };
+  return (
+    <>
+      <Lock className="size-5 text-muted-foreground" />
+      <h2 className="mt-4 text-base font-medium text-foreground">远端已锁定</h2>
+      <p className="mt-1.5 text-sm leading-5 text-muted-foreground">用 macOS 屏幕共享解锁后，这里的画面会自动恢复。</p>
+      <Button className="mt-5" label="用屏幕共享解锁" variant="primary" size="sm" isDisabled={!deviceOnline} isLoading={pending} onClick={() => void open()} />
+      {error ? <p className="mt-3 text-xs leading-5 text-destructive">{error}</p> : null}
+    </>
+  );
+}
+
+function StateOverlay({ phase, state, deviceOnline, deviceName, daemonId, session }: { phase: ScreenSessionState["phase"]; state: ScreenSessionState | null; deviceOnline: boolean; deviceName: string; daemonId: string; session: ScreenSession | null }) {
   if (phase === "streaming" || phase === "paused" || phase === "closed") return null;
   const shell = (children: ReactNode) => (
     <div className="absolute inset-0 flex items-center justify-center bg-terminal">
@@ -608,13 +629,7 @@ function StateOverlay({ phase, state, deviceOnline, deviceName, session }: { pha
         </>,
       );
     case "locked":
-      return shell(
-        <>
-          <Lock className="size-5 text-muted-foreground" />
-          <h2 className="mt-4 text-base font-medium text-foreground">需要在那台 Mac 上解锁</h2>
-          <p className="mt-1.5 text-sm leading-5 text-muted-foreground">远端登录会话已锁定，这里不支持远程解锁。解锁后画面会自动恢复。</p>
-        </>,
-      );
+      return shell(<LockedOverlayBody daemonId={daemonId} deviceName={deviceName} deviceOnline={deviceOnline} />);
     case "detached":
       return (
         <div className="absolute inset-x-0 top-0 z-10 flex items-center justify-between gap-2 border-b border-warning/20 bg-warning/10 px-4 py-2 text-xs text-warning backdrop-blur">

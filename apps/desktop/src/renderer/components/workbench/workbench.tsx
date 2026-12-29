@@ -3,11 +3,12 @@ import { NotificationInbox } from "./notification-inbox";
 import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { useStore } from "zustand";
 import { AlertCircle, FolderGit2, FolderTree, LoaderCircle, Monitor, Plus, RefreshCw, SquareTerminal, X } from "lucide-react";
-import { SCREEN_CAPABILITY, TaskStatus, type DaemonInfo, type Project, type Task, type Workspace } from "@coflux/protocol";
+import { TaskStatus, type DaemonInfo, type Project, type Task, type Workspace } from "@coflux/protocol";
 
 import { AuthMessage, AuthShell, LoginScreen, authFooterText } from "@/components/auth/auth-shell";
 import { dismissBootOverlay } from "@/boot-overlay";
 import { Button } from "@astryxdesign/core/Button";
+import { useToast } from "@astryxdesign/core/Toast";
 import { Tooltip } from "@astryxdesign/core/Tooltip";
 import {
   ConfirmActionDialog,
@@ -57,6 +58,7 @@ import { localPortUrl, normalizeIncomingUrl } from "@/components/workbench/brows
 import { ScreenViews, type ScreenViewEntry } from "@/components/workbench/screen-view";
 import { createScreenRuntime } from "@/components/workbench/screen-runtime";
 import { readScreenRecords, type ScreenRecordStore } from "@/components/workbench/screen-records";
+import { hasSharedScreen, openScreenSharing } from "@/components/workbench/screen-sharing";
 import { createFileRuntime } from "@/components/workbench/file-runtime";
 import { createFileTabId, findFileTab, readFileTabRecords, restoreFileTabs, type FileTabStore } from "@/components/workbench/file-tabs";
 import { useDesktopUpdateState } from "@/components/workbench/use-desktop-update";
@@ -381,6 +383,9 @@ export function Workbench({ client }: { client: CofluxClient }) {
   // server 端拒绝走 error 广播 toast，同时解除 busy。
   const [deviceTerminalBusy, setDeviceTerminalBusy] = useState(false);
   const [deviceTerminalError, setDeviceTerminalError] = useState<string | null>(null);
+  // The device whose screen is being opened in macOS Screen Sharing: the probe can take seconds.
+  const [screenOpeningId, setScreenOpeningId] = useState<string | null>(null);
+  const showToast = useToast();
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
   const [renameWorkspace, setRenameWorkspace] = useState<Workspace | null>(null);
   const [renameDevice, setRenameDevice] = useState<DaemonInfo | null>(null);
@@ -851,15 +856,24 @@ export function Workbench({ client }: { client: CofluxClient }) {
     if (next) focusTab(next);
   }
 
-  /**
-   * Whether 「屏幕」 may be opened for a device (plan 20260929-remote-desktop): its worker advertised
-   * the screen helper (`screen_v1`, which only a macOS desktop runtime with the helper does) and it is
-   * not this Mac. Read from the daemons list so a `daemonUpdated` that drops the capability hides it.
-   */
+  /** Whether 「打开屏幕」 is on offer for a device: it is another Mac. */
   function canOpenScreenOn(daemonId: string | null | undefined): boolean {
-    if (!daemonId) return false;
+    const daemon = daemonId ? daemons.find((item) => item.daemonId === daemonId) : undefined;
+    return Boolean(daemon && hasSharedScreen(daemon, daemonState?.daemonId));
+  }
+
+  /**
+   * 「打开屏幕」 — the dock's screen button, a device row's context menu, the palette, the device page
+   * (plan 20261229-locked-screen-sharing-unlock): opens the device's screen in macOS Screen Sharing.
+   * Nothing in the workbench changes; Apple's window is the screen.
+   */
+  async function openScreen(daemonId: string) {
     const daemon = daemons.find((item) => item.daemonId === daemonId);
-    return Boolean(daemon && daemon.capabilities.includes(SCREEN_CAPABILITY) && daemon.daemonId !== daemonState?.daemonId);
+    if (!daemon || screenOpeningId) return;
+    setScreenOpeningId(daemonId);
+    const error = await openScreenSharing(daemonId, daemon.name);
+    setScreenOpeningId(null);
+    if (error) showToast({ body: error, type: "error" });
   }
 
   function selectScreen(daemonId: string) {
@@ -869,17 +883,13 @@ export function Workbench({ client }: { client: CofluxClient }) {
   }
 
   /**
-   * 「打开屏幕」 — the dock's screen button, a device row's context menu, the palette, the device page
-   * (plan 20261011-standalone-device-screen): selects the device's screen, opening it first when the
-   * device has none. Opening takes the remote session over; an already open screen is only selected —
-   * same session, no takeover, so several workspaces of one device all land on the same screen. No
-   * workspace is involved.
+   * 「打开内嵌屏幕（旧）」 in a device row's context menu: Coflux's own screen view (plan
+   * 20261011-standalone-device-screen), kept as a fallback while macOS Screen Sharing is tried out.
+   * Selects the device's screen, opening it first when the device has none. Opening takes the remote
+   * session over; an already open screen is only selected. No workspace is involved.
    */
-  function openScreen(daemonId: string) {
-    if (!screens.records.getState().records[daemonId]) {
-      if (!canOpenScreenOn(daemonId)) return;
-      screens.open(daemonId);
-    }
+  function openEmbeddedScreen(daemonId: string) {
+    if (!screens.records.getState().records[daemonId]) screens.open(daemonId);
     setSettingsOpen(false);
     selectScreen(daemonId);
   }
@@ -1886,9 +1896,8 @@ export function Workbench({ client }: { client: CofluxClient }) {
   // The left dock is on screen only while the sidebar is collapsed and the workbench is what is
   // visible: immersive mode has no chrome at all, and the settings page brings its own left column.
   const showLeftDock = sidebarCollapsed && !immersiveOnScreen && !settingsOpen;
-  // The dock's screen button (plan 20261011-standalone-device-screen): the current selection's device's
-  // screen, offered where that device advertises the helper and is not this Mac. Pressed while that
-  // screen is the selection; pressing it then returns to where the user came from.
+  // The dock's screen button: opens the current selection's device's screen, where that device is another
+  // Mac. Pressed only while an embedded screen is the selection; it then returns to where the user came from.
   const screenButtonPressed = selectedScreenId !== null;
   const screenButtonDeviceId = selectedScreenId ?? (canOpenScreenOn(selectionDeviceId) ? selectionDeviceId : null);
   const reservedLeft = sidebarCollapsed ? leftDockReserve(windowFullScreen) : 0;
@@ -1952,7 +1961,8 @@ export function Workbench({ client }: { client: CofluxClient }) {
         onRemoveDevice={requestRemoveDevice}
         onRenameDevice={setRenameDevice}
         localDaemonId={daemonState?.daemonId ?? null}
-        onOpenScreen={(daemon) => openScreen(daemon.daemonId)}
+        onOpenScreen={(daemon) => void openScreen(daemon.daemonId)}
+        onOpenEmbeddedScreen={(daemon) => openEmbeddedScreen(daemon.daemonId)}
         screens={screens}
         selectedScreenDeviceId={selectedScreenId}
         onSelectScreen={selectScreen}
@@ -2103,14 +2113,14 @@ export function Workbench({ client }: { client: CofluxClient }) {
                 onClick={() => void createDeviceTerminal(selectedDevice.daemonId)}
               />
               {canOpenScreenOn(selectedDevice.daemonId) ? (
-                // 打开屏幕 (plan 20261011-standalone-device-screen): the device's screen, no workspace needed.
                 <Button
                   label="打开屏幕"
                   variant="secondary"
                   size="sm"
                   icon={<Monitor />}
                   isDisabled={!selectedDevice.online}
-                  onClick={() => openScreen(selectedDevice.daemonId)}
+                  isLoading={screenOpeningId === selectedDevice.daemonId}
+                  onClick={() => void openScreen(selectedDevice.daemonId)}
                 />
               ) : null}
             </div>
@@ -2247,7 +2257,7 @@ export function Workbench({ client }: { client: CofluxClient }) {
         onOpenTerminal={openPaletteTerminal}
         onOpenDevice={selectDevice}
         onNewBrowserTab={activeWorkspaceId ? () => openBrowserTab(activeWorkspaceId, "") : undefined}
-        onOpenScreen={selectionDeviceId && canOpenScreenOn(selectionDeviceId) ? () => openScreen(selectionDeviceId) : undefined}
+        onOpenScreen={selectionDeviceId && canOpenScreenOn(selectionDeviceId) ? () => void openScreen(selectionDeviceId) : undefined}
       />
       <ShortcutsHelpDialog open={helpOpen} onOpenChange={setHelpOpen} />
       <AddDeviceDialog
@@ -2299,8 +2309,8 @@ export function Workbench({ client }: { client: CofluxClient }) {
           is filled back in by the strip's later `drag`, and the dock's buttons get no click or mouseenter
           (dead buttons, no tooltips; see drag-region.ts). It is absolutely positioned, so being last only
           changes composition and paint order, not layout.
-          屏幕 (plan 20261011-standalone-device-screen) comes first: it opens, or jumps to, the screen of the current
-          selection's device, and takes the user back when pressed again. The screen layer's status bar is a drag
+          屏幕 comes first: it opens the screen of the current selection's device in macOS Screen Sharing; while an
+          embedded screen is the selection it takes the user back. The embedded screen layer's status bar is a drag
           band under this dock, which is why that layer precedes this node too.
           「文件」 (plan 20260923-terminal-split-groups, renamed from 「变更」 by plan 20261002-workspace-files-view)
           lives here instead of a resident tab: pressing it covers the whole main area with the files view,
@@ -2314,18 +2324,19 @@ export function Workbench({ client }: { client: CofluxClient }) {
       >
         <div aria-hidden className="pointer-events-none absolute inset-y-0 right-full w-6 bg-gradient-to-r from-transparent to-background" />
         {screenButtonDeviceId ? (
-          <Tooltip content={screenButtonPressed ? "返回" : "屏幕"} placement="below">
+          <Tooltip content={screenButtonPressed ? "返回" : "打开屏幕"} placement="below">
             <button
               type="button"
-              aria-label="屏幕"
+              aria-label="打开屏幕"
               aria-pressed={screenButtonPressed}
+              aria-busy={screenOpeningId === screenButtonDeviceId}
               className={cn(
                 "flex h-6 min-w-6 shrink-0 items-center justify-center rounded-md px-1.5 transition-colors",
                 screenButtonPressed ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground",
               )}
-              onClick={() => (screenButtonPressed ? leaveScreen(screenButtonDeviceId) : openScreen(screenButtonDeviceId))}
+              onClick={() => (screenButtonPressed ? leaveScreen(screenButtonDeviceId) : void openScreen(screenButtonDeviceId))}
             >
-              <Monitor className="size-3.5" />
+              {screenOpeningId === screenButtonDeviceId ? <LoaderCircle className="size-3.5 animate-spin" /> : <Monitor className="size-3.5" />}
             </button>
           </Tooltip>
         ) : null}

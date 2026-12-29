@@ -124,8 +124,8 @@ export type PaletteSnapshotInput = {
   /** Whether 新建浏览器标签页 is on offer: there is a workspace on screen to open it in. */
   canOpenBrowserTab?: boolean;
   /**
-   * Whether 打开屏幕 is on offer (plan 20261011-standalone-device-screen): the current selection's
-   * device — a workspace's, a device page's or a screen's — advertises the helper and is not this Mac.
+   * Whether 打开屏幕 is on offer: the current selection's device — a workspace's, a device page's or
+   * a screen's — is another Mac.
    */
   canOpenScreen?: boolean;
 };

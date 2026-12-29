@@ -51,7 +51,7 @@ export type NavigationPaletteProps = {
   onOpenDevice: (daemonId: string) => void;
   /** 新建浏览器标签页 (plan 20260924-desktop-browser-tab); offered only while a workspace is on screen. */
   onNewBrowserTab?: () => void;
-  /** 打开屏幕 (plan 20261011-standalone-device-screen): the current selection's device's screen; offered only for a capable remote device. */
+  /** 打开屏幕: the current selection's device's screen in macOS Screen Sharing; offered only for another Mac. */
   onOpenScreen?: () => void;
 };
 
