@@ -141,7 +141,7 @@ Out of scope:
 | Lint | `pnpm -C apps/desktop lint` | exit 0 |
 | Unit tests | `pnpm -C apps/desktop test` | exit 0 |
 | Build | `pnpm -C apps/desktop build` | exit 0 |
-| Two-Mac walkthrough (acceptance, by the user) | `pnpm dev:desktop:prod` on Home, with Bytedance Work locked | the button opens Screen Sharing on Work's lock screen; after unlocking, the Coflux picture resumes by itself |
+| Two-Mac walkthrough (acceptance, by the user) | a preview on Home that can reach remote devices (see the Outcome), with Bytedance Work locked | the button opens Screen Sharing on Work's lock screen; after unlocking, the Coflux picture resumes by itself |
 
 ### Done criteria
 
@@ -159,3 +159,12 @@ Out of scope:
 - Desktop only: ships with the next `v*` release; no centre deployment. The controlled Mac needs no update as long as its runtime serves the loopback tunnel (v2.6.0 or later).
 - Release notes: the controlled Mac needs Screen Sharing turned on (System Settings → General → Sharing).
 - Supersedes PR #113.
+
+## Outcome
+
+- Status: COMPLETE — 2026-12-29. The two-Mac walkthrough is still open and gates the merge.
+- Mode: self
+- Commits: `4322986b..189c31a3`
+- Checks: typecheck, lint, 628/628 tests and the build pass. Against #113's original module, five of the six new tests fail.
+- Deviations: the plan named `pnpm dev:desktop:prod` for the walkthrough, but a dev build ships no transport helper and reaches only its own Mac. The preview was started with an uncommitted edit of `index.ts` that points the native transport at the installed app's `coflux-transport`, reverted once the preview had been built. It stages no daemon, so no second device is registered.
+- Follow-ups: unverified until the walkthrough — Apple's window over Coflux's tunnel on macOS 27, the picture resuming after the unlock, and whether Apple's app keeps a connection open while it asks for the password (if it does not, a prompt left for more than the 60 s idle close needs another click on the button).
