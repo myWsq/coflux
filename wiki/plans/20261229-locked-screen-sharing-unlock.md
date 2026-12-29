@@ -1,4 +1,4 @@
-# Plan 20261229-locked-screen-sharing-unlock: A locked remote Mac is unlocked through macOS Screen Sharing, then the Coflux screen resumes
+# Plan 20261229-locked-screen-sharing-unlock: Another Mac's screen opens in macOS Screen Sharing, locked or not
 
 > Three parts for three readers. The Record says why and stays true after the
 > code moves on. The Execution brief is the only part a delegated executor
@@ -24,6 +24,8 @@
 
 ### Requirement
 
+**Revised on 2026-12-29, after the user's first two-Mac test** (M3; the rest of this section is the requirement as first planned). Screen Sharing over Coflux's tunnel already does what the user wants from a remote screen, so it is no longer only the way to unlock: every 「屏幕」 entry opens it, locked or not. The embedded screen stays for now as a fallback in the device's context menu. Removing it is a separate step, taken only once the user has used Screen Sharing from outside the local network for some days and is satisfied.
+
 When the remote Mac's login session is locked, the Coflux screen shows 「需要在那台 Mac 上解锁」 and nothing can be done from the controlling Mac. The power assertions keep a connected Mac from locking by itself, but a Mac that locked before the connection, or was locked by hand, is out of reach. The user noticed that Codex keeps working on a locked Mac and wants to reach their own.
 
 This was planned and implemented on 2026-10-17 (PR #113) and closed unmerged on 2026-11-11, only because nobody had checked its premise on real machines. This plan brings that work to the current main.
@@ -44,19 +46,25 @@ Product conclusions (confirmed by the user on 2026-10-17, reaffirmed on 2026-12-
 - **D3 Desktop only, over the existing loopback tunnel** (`LoopbackTunnels.connect(daemonId, port)`, `apps/desktop/src/main/loopback-tunnel.ts:546`). Rejected: a device payload or a helper-side bridge — the tunnel already reaches any loopback port of the device under the same scope.
 - **D4 The page sends only a device id**; port 5900 and the `vnc:` URL are fixed in main, and `openExternalIfHttp` keeps allowing http(s) only. Rejected: a port or URL from the page — it would become a way to forward anything or open any scheme.
 - **D5 Probe first, then open**: main opens one tunnel connection to 5900, maps the failure (`refused`, `unsupported`, `offline`) to the page's copy, and discards the connection. Rejected: letting Apple's window fail — its error does not say where to turn the feature on.
-- **D6 A short-lived listener on `127.0.0.1` with a port the OS picks**, at most one per device. It closes after 60 s without a connection; it is torn down with every live connection when the device's screen session closes, on ⌘R and on quit. Rejected: a long-lived listener or a wider bind — it has no authentication of its own, and the short life is what makes that acceptable; port 5900 — that is this Mac's own Screen Sharing.
-- **D7 A teardown is final for whatever was in flight**: a probe or a listener still being set up when the session closes neither leaves a listener behind nor opens Apple's window, and a torn-down forward schedules no more timers. Rejected: leaving the two leftovers #113 recorded to the 60 s idle close — the second one can open Apple's window after the user disconnected. (decided while planning)
+- **D6 A listener on `127.0.0.1`, at most one per device, on a port derived from the device id**, any free port when that one is taken. It closes after 10 minutes without a connection and on quit; no embedded session or page reload owns it. Rejected: an OS-chosen port, as first planned — Apple's app saves a password per address, so a random port would ask every time, and a reused one could offer one Mac's password to another; the 60 s idle close and the teardown with the screen session — they fitted an unlock, not a working session that must survive ⌘R and a dropped tunnel; a wider bind — the listener has no authentication of its own, and the remote's macOS account is what protects it; port 5900 — that is this Mac's own Screen Sharing. (revised with M3)
+- **D7 (withdrawn with M3: no session teardown is left to race with) A teardown is final for whatever was in flight**: a probe or a listener still being set up when the session closes neither leaves a listener behind nor opens Apple's window, and a torn-down forward schedules no more timers. Rejected: leaving the two leftovers #113 recorded to the 60 s idle close — the second one can open Apple's window after the user disconnected. (decided while planning)
+
+- **D8 Every entry opens Screen Sharing**: the dock button, the device page, ⌘P and the device's context menu. Rejected: a second button beside the embedded screen — two ways to the same screen, and the user no longer wants the embedded one. Based on: the user on 2026-12-29.
+- **D9 Offered for every other Mac of the account, by platform**. Rejected: gating on `screen_v1` — it says that Coflux's own helper runs there, which Screen Sharing does not need, and it is missing on Macs where Screen Sharing works; gating on a probe — it would open a tunnel to every device only to draw a button. (decided while implementing)
+- **D10 The embedded screen stays, reachable from the device's context menu only**. Rejected: deleting it now — the user has tried Screen Sharing only with both Macs on one network. Based on: the user on 2026-12-29.
 
 ### Discussion log
 
 - 2026-10-17 (PR #113): the user asked for Codex-style use of a locked Mac; offered an authorization plug-in or the Screen Sharing handoff, chose the **handoff** and confirmed the product conclusions above.
 - 2026-12-29: the user asked again why Codex works on a locked Mac. The research showed that Codex unlocks temporarily through an authorization plug-in; the recommendation was to revive #113. The user: 「按照你的建议重新实现吧」.
 - Departure check — direction, offered "both", "only the unlock", "only the capability bug" (`20261229-screen-capability-after-replacement`): **both**, as two PRs; this one is merged only after the user has unlocked a locked Mac with it. Execution, offered self / sonnet / opus / fable: **self**. Autopilot, offered plain or with a plan audit: **plain**.
+- After the first two-Mac test on 2026-12-29 the user: 「屏幕共享好像已经能满足我的诉求了, 那我们也不用搞什么内嵌」. Proposed in two steps — now, every entry opens Screen Sharing and the embedded screen stays; later, after some days of use from outside the local network, the embedded screen is deleted. The user: 「可以」.
 - During planning the user turned Screen Sharing on at Bytedance Work, a company-managed Mac; it answers on 5900, so its management does not block the feature.
 
 ### Maintenance notes
 
-- The listener exposes the remote's Screen Sharing to local processes on the controlling Mac for its short life. Do not lengthen it or bind wider without revisiting D6.
+- The listener exposes the remote's Screen Sharing, still behind its macOS account, to local processes on the controlling Mac while it is open. Do not bind wider without revisiting D6.
+- Deleting the embedded screen would make PR #162 (its helper after a replacement) unnecessary.
 - Hiding the remote's physical displays while it is unlocked is a separate piece of work.
 
 ## Execution brief
@@ -97,6 +105,22 @@ Depends on: Milestone 1
 - Change: drive `createScreenSharingForward` with fake `connect` and `openUrl`.
 - After: teardown during the probe → `openUrl` never called; teardown right after the probe resolves, while the listener is being set up → never called and no listener left; a later `open` → called once with `vnc://127.0.0.1:<port>`; a `TunnelError("refused")` probe → `{ ok: false, reason: "refused" }`. These are timing cases that using the product would not show.
 
+### Milestone 3: Every entry opens macOS Screen Sharing
+
+Depends on: Milestone 1. Added after the walkthrough; replaces Milestone 2, whose teardown no longer exists.
+
+#### T4 · The forward belongs to the app
+
+- Where: `apps/desktop/src/main/{index,screen-host,screen-sharing-forward,screen-sharing-ipc}.ts` and the forward's test
+- Change: take the forward out of the screen host.
+- After: `screen-host.ts` is as on main; a page reload or a closed embedded session leaves the listener alone; a second open reuses the device's port; a taken port falls back to a free one; quitting closes everything. (D6)
+
+#### T5 · The entries
+
+- Where: `workbench.tsx`, `sidebar.tsx`, `screen-view.tsx`, `command-palette*.ts*`, a new `screen-sharing.ts` for the shared copy and call
+- Change: 「打开屏幕」 calls `screenSharingOpen`; the old behaviour moves behind 「打开内嵌屏幕（旧）」.
+- After: the entries appear for every other Mac; the button shows progress while the remote is probed; a failure is an error toast naming the device; the locked overlay uses the same call and copy. (D8–D10)
+
 ### Your call
 
 How cancellation is expressed; small wording fixes in the carried-over comments and copy.
@@ -110,9 +134,10 @@ How cancellation is expressed; small wording fixes in the carried-over comments 
 ### Scope
 
 In scope:
-- `apps/desktop/src/main/{browser-proxy,index,screen-host,screen-sharing-forward,screen-sharing-forward.test}.ts`
+- `apps/desktop/src/main/{browser-proxy,index,screen-host,screen-sharing-forward,screen-sharing-forward.test,screen-sharing-ipc}.ts`
 - `apps/desktop/src/shared/{ipc,desktop-bridge}.ts`, `apps/desktop/src/preload/index.ts`
 - `apps/desktop/src/renderer/components/workbench/screen-view.tsx` — the locked state only
+- `apps/desktop/src/renderer/components/workbench/{workbench,sidebar,command-palette}.tsx`, `command-palette-data.ts`, `screen-sharing.ts` — M3
 - `docs/remote-screen.md`
 
 Out of scope:
@@ -131,6 +156,7 @@ Out of scope:
 
 - Milestone 1: `pnpm -C apps/desktop typecheck` -> exit 0
 - Milestone 2: `pnpm -C apps/desktop test` -> exit 0
+- Milestone 3: typecheck, lint, tests and build -> exit 0
 
 ### Commands
 
@@ -141,7 +167,7 @@ Out of scope:
 | Lint | `pnpm -C apps/desktop lint` | exit 0 |
 | Unit tests | `pnpm -C apps/desktop test` | exit 0 |
 | Build | `pnpm -C apps/desktop build` | exit 0 |
-| Two-Mac walkthrough (acceptance, by the user) | a preview on Home that can reach remote devices (see the Outcome), with Bytedance Work locked | the button opens Screen Sharing on Work's lock screen; after unlocking, the Coflux picture resumes by itself |
+| Two-Mac walkthrough (acceptance, by the user) | a preview on Home that can reach remote devices (see the Outcome) | 「打开屏幕」 opens Bytedance Work in Screen Sharing, locked and unlocked; a saved password is not asked for again; it also works with the Macs on different networks |
 
 ### Done criteria
 
@@ -162,9 +188,10 @@ Out of scope:
 
 ## Outcome
 
-- Status: COMPLETE — 2026-12-29. The two-Mac walkthrough is still open and gates the merge.
+- Status: COMPLETE — 2026-12-29. The walkthrough of M3 by the user is still open and gates the merge.
 - Mode: self
-- Commits: `4322986b..189c31a3`
-- Checks: typecheck, lint, 628/628 tests and the build pass. Against #113's original module, five of the six new tests fail.
+- Commits: from `4322986b` to the branch tip
+- Checks: typecheck, lint, 626/626 tests and the build pass.
+- First walkthrough (M1 and M2), 2026-12-29: the user opened Bytedance Work in Screen Sharing through the preview from Home, with both Macs on one local network, and changed the direction to M3.
 - Deviations: the plan named `pnpm dev:desktop:prod` for the walkthrough, but a dev build ships no transport helper and reaches only its own Mac. The preview was started with an uncommitted edit of `index.ts` that points the native transport at the installed app's `coflux-transport`, reverted once the preview had been built. It stages no daemon, so no second device is registered.
-- Follow-ups: unverified until the walkthrough — Apple's window over Coflux's tunnel on macOS 27, the picture resuming after the unlock, and whether Apple's app keeps a connection open while it asks for the password (if it does not, a prompt left for more than the 60 s idle close needs another click on the button).
+- Follow-ups: unverified until the walkthrough — different networks, and whether Apple's app reuses a password saved for the device's port. Found on the way and left alone: after a password sign-in remote devices show as offline until ⌘R. Later, on the user's word: delete the embedded screen.
