@@ -13,6 +13,7 @@
 import { createHash } from "node:crypto";
 import { createServer, type Server, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { splice } from "./browser-proxy";
 import { TunnelError, type TunnelFailureReason } from "./loopback-tunnel";
@@ -25,6 +26,12 @@ const REMOTE_VNC_PORT = 5900;
  * dropped tunnel.
  */
 const IDLE_CLOSE_MS = 10 * 60_000;
+/**
+ * How long a viewer waits for a device that is away. A device that changes network drops the tunnel and
+ * is back within seconds; turning the viewer away meanwhile would end Apple's own reconnect.
+ */
+const AWAY_HOLD_MS = 60_000;
+const AWAY_RETRY_MS = 1_000;
 /** Below macOS's ephemeral range (49152 and up), clear of this repository's development ports. */
 const FIRST_PORT = 41_000;
 const PORT_COUNT = 8_000;
@@ -72,6 +79,19 @@ export function createScreenSharingForward(options: ScreenSharingForwardOptions)
     for (const socket of forward.sockets) socket.destroy();
   }
 
+  async function tunnelFor(daemonId: string, socket: Socket): Promise<Duplex> {
+    const until = Date.now() + AWAY_HOLD_MS;
+    for (;;) {
+      try {
+        return await options.connect(daemonId, REMOTE_VNC_PORT);
+      } catch (error) {
+        const away = error instanceof TunnelError && error.reason === "offline";
+        if (!away || socket.destroyed || Date.now() >= until) throw error;
+      }
+      await delay(AWAY_RETRY_MS, undefined, { ref: false });
+    }
+  }
+
   function accept(forward: Forward, socket: Socket) {
     if (!forward.server.listening) {
       socket.destroy();
@@ -86,7 +106,7 @@ export function createScreenSharingForward(options: ScreenSharingForwardOptions)
     });
     socket.pause();
     // Each accepted socket gets its own tunnel stream; they count against the lane's connection cap.
-    options.connect(forward.daemonId, REMOTE_VNC_PORT).then(
+    tunnelFor(forward.daemonId, socket).then(
       (stream) => {
         if (socket.destroyed) stream.destroy();
         else splice(socket, stream, Buffer.alloc(0));

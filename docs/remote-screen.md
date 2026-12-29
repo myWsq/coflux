@@ -28,8 +28,14 @@ Plans `20260929-remote-desktop`, `20261011-standalone-device-screen` and
   closes after 10 minutes without a connection and when the app quits; ⌘R leaves it open.
 - **Limits**: Screen Sharing must be on (System Settings → General → Sharing) on the remote. Only the
   Standard mode works, because High Performance needs UDP 5900–5902 and the tunnel carries TCP. The
-  tunnel's lanes close when this Mac loses the centre, on ⌘R and on sign-out, which drops the picture;
-  Apple's app has to connect again. A sleeping Mac is offline.
+  tunnel's lanes close when either Mac loses the centre, on ⌘R and on sign-out, which drops the picture.
+  A viewer that connects while the remote is away is held for up to a minute instead of being turned
+  away, so that Apple's own reconnect can succeed. A sleeping Mac is offline.
+- **The remote changes network**: its runtime notices within a second (`crates/runtime/src/net_watch.rs`:
+  the set of local addresses changed, or the machine slept) and reconnects at once when the address of
+  its server connection is gone, otherwise after 5 s without an answer. The connection it replaces
+  takes the tunnel with it, because a worker that loses the centre closes every remote channel
+  ([tailcat-transport.md](tailcat-transport.md), "Authorization boundary").
 
 ## The embedded screen: form and entry point
 

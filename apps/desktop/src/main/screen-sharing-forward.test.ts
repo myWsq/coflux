@@ -55,6 +55,23 @@ test("a device whose port is taken is served from another one", async (t) => {
   assert.notEqual(Number(opened[0].port), preferredPort(DEVICE));
 });
 
+test("a viewer that arrives while the device is away is connected once it is back", async (t) => {
+  const back = new PassThrough();
+  back.write("RFB 003.889\n");
+  const answers: Array<() => Promise<Duplex>> = [
+    async () => new PassThrough(),
+    () => Promise.reject(new TunnelError("offline", "the device changed network")),
+    async () => back,
+  ];
+  const { forward, opened } = setup(t, () => answers.shift()!());
+  assert.deepEqual(await forward.open(DEVICE), { ok: true });
+  const viewer = connect(Number(opened[0].port), "127.0.0.1");
+  t.after(() => viewer.destroy());
+  const [banner] = await once(viewer, "data");
+  assert.equal(String(banner), "RFB 003.889\n");
+  assert.equal(answers.length, 0);
+});
+
 test("quitting closes the listener and cuts what is live on it", async (t) => {
   const streams: PassThrough[] = [];
   const { forward, opened, listeners } = setup(t, async () => {
