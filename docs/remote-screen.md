@@ -1,8 +1,8 @@
 # Remote screen (「屏幕」)
 
-Plans `20260929-remote-desktop` and `20261011-standalone-device-screen`. Coflux Desktop views and
-drives another of the account's Macs from a standalone view of that device's screen. Nothing else is
-installed on either Mac.
+Plans `20260929-remote-desktop`, `20261011-standalone-device-screen` and
+`20261229-locked-screen-sharing-unlock`. Coflux Desktop views and drives another of the account's Macs
+from a standalone view of that device's screen. Nothing else is installed on either Mac.
 
 ## Form and entry points
 
@@ -125,8 +125,8 @@ physical `KeyboardEvent.code` and are mapped to macOS virtual key codes on the r
 - Unlock handoff: Screen Sharing must be turned on in the remote Mac's System Settings → General →
   Sharing (Coflux does not enable it). The forward closes after a minute with no open connection, and
   with the device's screen session (disconnect, unmount, window reload), ⌘R and app quit, which cuts a
-  live Apple Screen Sharing window ("connection lost"); every central disconnect and ⌘R's transport
-  reset also abandon the tunnel lane and drop it. Not covered: a sleeping Mac, FileVault pre-boot or the
+  live Apple Screen Sharing window ("connection lost") and abandons a handoff still being prepared;
+  every central disconnect and ⌘R's transport reset also abandon the tunnel lane and drop it. Not covered: a sleeping Mac, FileVault pre-boot or the
   login window after a reboot.
 - Cursor shapes come from `NSCursor.currentSystem`; when unreadable the helper falls back to
   cursor-in-video.

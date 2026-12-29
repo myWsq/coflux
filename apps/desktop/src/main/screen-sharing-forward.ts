@@ -1,5 +1,5 @@
 /**
- * Unlock handoff for a locked remote Mac (plan 20261017-locked-screen-sharing-unlock): the lock
+ * Unlock handoff for a locked remote Mac (plan 20261229-locked-screen-sharing-unlock): the lock
  * screen cannot be captured or typed into by the screen helper, so the user unlocks in macOS Screen
  * Sharing, pointed at the remote's own Screen Sharing (its loopback port 5900) through the device's
  * loopback tunnel. Coflux never sees a password; Apple's window talks to the remote directly.
@@ -45,19 +45,33 @@ type Forward = {
 export function createScreenSharingForward(options: ScreenSharingForwardOptions) {
   const forwards = new Map<string, Forward>();
   const starting = new Map<string, Promise<Forward>>();
+  /**
+   * What each device's handoffs run under until a teardown removes it. A probe or a listener setup
+   * that finds its token replaced stops there: the user has left, so it must neither leave a
+   * listener behind nor open Apple's window.
+   */
+  const tokens = new Map<string, symbol>();
 
   const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+  const live = (forward: Forward) => forwards.get(forward.daemonId) === forward;
+
+  function tokenFor(daemonId: string): symbol {
+    const token = tokens.get(daemonId) ?? Symbol(daemonId);
+    tokens.set(daemonId, token);
+    return token;
+  }
 
   function armIdle(forward: Forward) {
     clearTimeout(forward.idleTimer);
-    if (forward.sockets.size > 0) return;
+    // Sockets of a torn-down forward close after it: nothing is left to time out.
+    if (!live(forward) || forward.sockets.size > 0) return;
     forward.idleTimer = setTimeout(() => destroy(forward), IDLE_CLOSE_MS);
     forward.idleTimer.unref?.();
   }
 
   function destroy(forward: Forward) {
     clearTimeout(forward.idleTimer);
-    if (forwards.get(forward.daemonId) === forward) forwards.delete(forward.daemonId);
+    if (live(forward)) forwards.delete(forward.daemonId);
     forward.server.close();
     for (const socket of forward.sockets) socket.destroy();
     for (const stream of forward.streams) stream.destroy();
@@ -65,11 +79,15 @@ export function createScreenSharingForward(options: ScreenSharingForwardOptions)
     forward.streams.clear();
   }
 
-  function listen(daemonId: string): Promise<Forward> {
+  function listen(daemonId: string, token: symbol): Promise<Forward> {
     return new Promise((resolve, reject) => {
       const server = createServer();
       const forward: Forward = { daemonId, server, port: 0, sockets: new Set(), streams: new Set(), idleTimer: undefined };
       server.on("connection", (socket) => {
+        if (!live(forward)) {
+          socket.destroy();
+          return;
+        }
         forward.sockets.add(socket);
         clearTimeout(forward.idleTimer);
         socket.on("error", () => undefined);
@@ -82,7 +100,8 @@ export function createScreenSharingForward(options: ScreenSharingForwardOptions)
         options
           .connect(daemonId, REMOTE_VNC_PORT)
           .then((stream) => {
-            if (socket.destroyed || forwards.get(daemonId) !== forward) {
+            // Closed meanwhile, by the viewer or by a teardown.
+            if (socket.destroyed) {
               stream.destroy();
               return;
             }
@@ -101,9 +120,9 @@ export function createScreenSharingForward(options: ScreenSharingForwardOptions)
         server.off("error", reject);
         server.on("error", (error) => options.log("screen sharing forward: listener error", { daemonId, error: error.message }));
         const address = server.address();
-        if (!address || typeof address === "string") {
+        if (!address || typeof address === "string" || tokens.get(daemonId) !== token) {
           server.close();
-          reject(new Error("no listener address"));
+          reject(new Error("closed before the listener was ready"));
           return;
         }
         forward.port = address.port;
@@ -114,22 +133,25 @@ export function createScreenSharingForward(options: ScreenSharingForwardOptions)
     });
   }
 
-  async function forwardFor(daemonId: string): Promise<Forward> {
+  async function forwardFor(daemonId: string, token: symbol): Promise<Forward> {
     const existing = forwards.get(daemonId);
     if (existing) {
       armIdle(existing);
       return existing;
     }
-    let pending = starting.get(daemonId);
-    if (!pending) {
-      pending = listen(daemonId).finally(() => starting.delete(daemonId));
-      starting.set(daemonId, pending);
-    }
-    return pending;
+    const pending = starting.get(daemonId);
+    if (pending) return pending;
+    const started = listen(daemonId, token).finally(() => {
+      if (starting.get(daemonId) === started) starting.delete(daemonId);
+    });
+    starting.set(daemonId, started);
+    return started;
   }
 
   /** Probes the remote's Screen Sharing, then opens Apple's app on a loopback forward to it. */
   async function open(daemonId: string): Promise<ScreenSharingResult> {
+    const token = tokenFor(daemonId);
+    const tornDown = () => tokens.get(daemonId) !== token;
     try {
       // The probe stream is classification only: a VNC server speaks first, so it is never reused.
       const probe = await options.connect(daemonId, REMOTE_VNC_PORT);
@@ -140,8 +162,11 @@ export function createScreenSharingForward(options: ScreenSharingForwardOptions)
       options.log("screen sharing probe failed", { daemonId, reason, error: message(error) });
       return { ok: false, reason };
     }
+    // Nobody is waiting for this answer any more; the page that asked is gone.
+    if (tornDown()) return { ok: false, reason: "offline" };
     try {
-      const forward = await forwardFor(daemonId);
+      const forward = await forwardFor(daemonId, token);
+      if (tornDown()) return { ok: false, reason: "offline" };
       await options.openUrl(`vnc://127.0.0.1:${forward.port}`);
       return { ok: true };
     } catch (error) {
@@ -150,14 +175,17 @@ export function createScreenSharingForward(options: ScreenSharingForwardOptions)
     }
   }
 
-  /** The device's screen session is gone: the listener and everything live on it go too. */
+  /** The device's screen session is gone: its listener, everything live on it and every handoff still under way go too. */
   function closeDevice(daemonId: string) {
+    tokens.delete(daemonId);
+    starting.delete(daemonId);
     const forward = forwards.get(daemonId);
     if (forward) destroy(forward);
   }
 
+  /** `closeDevice` for every device. Handoffs can start again afterwards: ⌘R disposes and the page goes on. */
   function dispose() {
-    for (const forward of [...forwards.values()]) destroy(forward);
+    for (const daemonId of new Set([...tokens.keys(), ...forwards.keys()])) closeDevice(daemonId);
   }
 
   return { open, closeDevice, dispose };
