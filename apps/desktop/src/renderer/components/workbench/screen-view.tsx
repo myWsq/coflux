@@ -20,6 +20,7 @@ import {
 } from "@/components/workbench/screen-resolution";
 import { modifierBits, type ScreenSession, type ScreenSessionState } from "@/components/workbench/screen-session";
 import type { ScreenRuntime } from "@/components/workbench/screen-runtime";
+import { openScreenSharing } from "@/components/workbench/screen-sharing";
 
 /**
  * Remote screens' views (plan 20260929-remote-desktop; a standalone view per device since plan
@@ -572,41 +573,22 @@ function phaseLabel(phase: ScreenSessionState["phase"]): string {
   }
 }
 
-const SCREEN_SHARING_ERRORS: Record<"offline" | "refused" | "unsupported", string> = {
-  refused: "那台 Mac 没有开启「屏幕共享」。请在它的「系统设置 → 通用 → 共享」里打开「屏幕共享」后重试。",
-  unsupported: "那台设备上的 coflux 版本太旧，不支持这个功能。请先更新那台设备上的 coflux。",
-  offline: "暂时无法连接到那台设备。请确认它在线后重试。",
-};
-
-/** The locked state: the lock screen is not capturable, so unlocking is handed to macOS Screen Sharing (main probes and forwards). */
-function LockedOverlayBody({ daemonId, deviceOnline }: { daemonId: string; deviceOnline: boolean }) {
+/** The lock screen cannot be captured, so unlocking happens in macOS Screen Sharing. */
+function LockedOverlayBody({ daemonId, deviceName, deviceOnline }: { daemonId: string; deviceName: string; deviceOnline: boolean }) {
   const [pending, setPending] = useState(false);
-  const [opened, setOpened] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const open = () => {
+  const open = async () => {
     setPending(true);
-    setError(null);
-    desktop
-      .screenSharingOpen(daemonId)
-      .then((result) => {
-        if (result.ok) {
-          setOpened(true);
-          return;
-        }
-        setOpened(false);
-        setError(SCREEN_SHARING_ERRORS[result.reason]);
-      })
-      .catch(() => setError(SCREEN_SHARING_ERRORS.offline))
-      .finally(() => setPending(false));
+    setError(await openScreenSharing(daemonId, deviceName));
+    setPending(false);
   };
   return (
     <>
       <Lock className="size-5 text-muted-foreground" />
       <h2 className="mt-4 text-base font-medium text-foreground">远端已锁定</h2>
-      <p className="mt-1.5 text-sm leading-5 text-muted-foreground">可以通过 macOS 屏幕共享解锁那台 Mac，解锁后这里的画面会自动恢复。</p>
-      <Button className="mt-5" label={pending ? "正在打开屏幕共享…" : "用 macOS 屏幕共享解锁"} variant="primary" size="sm" isDisabled={!deviceOnline || pending} onClick={open} />
+      <p className="mt-1.5 text-sm leading-5 text-muted-foreground">用 macOS 屏幕共享解锁后，这里的画面会自动恢复。</p>
+      <Button className="mt-5" label="用屏幕共享解锁" variant="primary" size="sm" isDisabled={!deviceOnline} isLoading={pending} onClick={() => void open()} />
       {error ? <p className="mt-3 text-xs leading-5 text-destructive">{error}</p> : null}
-      {opened && !error ? <p className="mt-3 text-xs leading-5 text-muted-foreground">解锁后可以关闭屏幕共享窗口。</p> : null}
     </>
   );
 }
@@ -647,7 +629,7 @@ function StateOverlay({ phase, state, deviceOnline, deviceName, daemonId, sessio
         </>,
       );
     case "locked":
-      return shell(<LockedOverlayBody daemonId={daemonId} deviceOnline={deviceOnline} />);
+      return shell(<LockedOverlayBody daemonId={daemonId} deviceName={deviceName} deviceOnline={deviceOnline} />);
     case "detached":
       return (
         <div className="absolute inset-x-0 top-0 z-10 flex items-center justify-between gap-2 border-b border-warning/20 bg-warning/10 px-4 py-2 text-xs text-warning backdrop-blur">

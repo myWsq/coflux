@@ -500,9 +500,9 @@ export type DesktopBridge = {
   screenOpen(sessionId: string, daemonId: string): Promise<boolean>;
   screenClose(sessionId: string): void;
   /**
-   * Unlock handoff for a locked remote Mac: main probes the device's Screen Sharing (loopback port
-   * 5900) through the tunnel and, when reachable, opens macOS Screen Sharing on a short-lived loopback
-   * forward. The page sends only the device id; the port and URL are fixed in main.
+   * Another Mac's screen in macOS Screen Sharing: main probes the device's Screen Sharing (loopback
+   * port 5900) through the tunnel and, when reachable, opens Apple's app on a loopback forward. The
+   * page sends only the device id; the port and URL are fixed in main.
    */
   screenSharingOpen(daemonId: string): Promise<DesktopScreenSharingResult>;
   /** The picture has keyboard focus: every menu accelerator (⌘Q, ⇧⌘W, ⌘R, ⌃⌘F, Edit) yields to it. */
