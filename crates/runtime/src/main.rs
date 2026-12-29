@@ -30,6 +30,7 @@ mod handle;
 mod hook;
 mod launcher_link;
 mod local_auth;
+mod net_watch;
 mod observed;
 mod ops;
 mod ports;
@@ -1496,6 +1497,7 @@ async fn server_loop(
 ) {
     let mut attempts: u32 = 0;
     let mut connection_epoch = 0u64;
+    let mut net = net_watch::NetWatch::start();
     loop {
         // 黑洞网络下 TCP/TLS/WS 握手可能永久挂起（无 RST/FIN、无错误返回）——connect_async
         // 本身也要包超时，否则这是第二个永久挂死路径（idle watchdog 只覆盖"连上之后"）。
@@ -1527,6 +1529,7 @@ async fn server_loop(
                     local_auth.as_ref(),
                     &device,
                     &tailcat,
+                    &mut net,
                 )
                 .await;
             }
@@ -1549,7 +1552,11 @@ async fn server_loop(
         }
         tailcat.close_all();
         attempts += 1;
-        tokio::time::sleep(backoff(attempts, &cfg)).await;
+        tokio::select! {
+            _ = tokio::time::sleep(backoff(attempts, &cfg)) => {}
+            // The failures so far belong to the network that is gone.
+            _ = net.changed() => attempts = 0,
+        }
     }
 }
 
@@ -1600,6 +1607,15 @@ fn settle_join_key(
     });
 }
 
+fn local_ip(ws: &WebSocketStream<MaybeTlsStream<TcpStream>>) -> Option<std::net::IpAddr> {
+    let address = match ws.get_ref() {
+        MaybeTlsStream::Plain(tcp) => tcp.local_addr(),
+        MaybeTlsStream::Rustls(tls) => tls.get_ref().0.local_addr(),
+        _ => return None,
+    };
+    address.ok().map(|address| address.ip())
+}
+
 async fn run_server_connection(
     ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
     cfg: &Arc<Config>,
@@ -1618,7 +1634,9 @@ async fn run_server_connection(
     local_auth: Option<&Arc<local_auth::LocalAuth>>,
     device: &Arc<device::DeviceRuntime>,
     tailcat: &Arc<tailcat::TailcatRuntime>,
+    net: &mut net_watch::NetWatch,
 ) {
+    let local_ip = local_ip(&ws);
     let (mut sink, mut stream) = ws.split();
     let write_timeout = Duration::from_millis(cfg.idle_grace_ms.max(1_000));
     {
@@ -1673,8 +1691,8 @@ async fn run_server_connection(
     // backoff 重连（不是单独等 Pong——任何帧都证明链路活着，见 stream.next 分支）。
     let idle_ping = Duration::from_millis(cfg.idle_ping_ms.max(1));
     let idle_grace = Duration::from_millis(cfg.idle_grace_ms.max(1));
-    let mut last_inbound = Instant::now();
-    let mut ping_pending_since: Option<Instant> = None;
+    // A network change or a wake checks the connection at once (`net_watch`).
+    let mut liveness = net_watch::Liveness::new(idle_ping, idle_grace, Instant::now());
     // 检查粒度取阈值的 1/5（钳位 20ms~500ms）：足够细以不拖长判死时间，又不空转浪费 CPU。
     let watchdog_tick_ms = (cfg.idle_ping_ms.min(cfg.idle_grace_ms) / 5).clamp(20, 500);
     let mut watchdog_tick = tokio::time::interval(Duration::from_millis(watchdog_tick_ms));
@@ -1685,18 +1703,28 @@ async fn run_server_connection(
         // daemon.auth 前面进入 server。
         let connection_authed = state.lock().unwrap().authed;
         tokio::select! {
-            _ = watchdog_tick.tick() => {
-                if let Some(since) = ping_pending_since {
-                    if since.elapsed() >= idle_grace {
-                        logln!("[worker] 连接 idle 超时（探活 {}ms 内无任何入站帧），判定连接已死，断开重连", idle_grace.as_millis());
-                        break;
-                    }
-                } else if last_inbound.elapsed() >= idle_ping {
-                    logln!("[worker] 连接 idle {}ms，发送探活 ping", last_inbound.elapsed().as_millis());
+            _ = watchdog_tick.tick() => match liveness.check(Instant::now()) {
+                net_watch::Check::Wait => {}
+                net_watch::Check::Ping => {
+                    logln!("[worker] 连接 idle {}ms，发送探活 ping", idle_ping.as_millis());
                     if !send_server_ws(&mut sink, Message::Ping(Vec::new()), write_timeout).await {
                         break; // 发送本身就失败：连接已经死了，无需再等宽限期
                     }
-                    ping_pending_since = Some(Instant::now());
+                }
+                net_watch::Check::Dead => {
+                    logln!("[worker] no inbound frame since the last ping: the connection is dead, reconnecting");
+                    break;
+                }
+            },
+            _ = net.changed() => {
+                if local_ip.is_some_and(|ip| net.lost(ip)) {
+                    logln!("[worker] the network changed and took this connection's address with it, reconnecting");
+                    break;
+                }
+                logln!("[worker] the network changed or the machine woke up, checking the connection");
+                liveness.network_changed(Instant::now());
+                if !send_server_ws(&mut sink, Message::Ping(Vec::new()), write_timeout).await {
+                    break;
                 }
             }
             _ = renew_tick.tick() => {
@@ -1799,8 +1827,7 @@ async fn run_server_connection(
                 // 任意入站帧（含 Ping/Pong/Close）都证明链路活着：无条件刷新 idle 计时、
                 // 撤销待定的探活判死——哪怕最终这一帧是 Close，也不影响，反正下面立即 break。
                 if let Some(Ok(_)) = &inc {
-                    last_inbound = Instant::now();
-                    ping_pending_since = None;
+                    liveness.inbound(Instant::now());
                 }
                 match inc {
                     Some(Ok(Message::Binary(b))) => {
